@@ -1,0 +1,6 @@
+{
+  "name": "Bhajan Repost — 3D Concert & Seat Booking",
+  "description": "Interactive 3D arena seat booking and stage sightline preview for Bhajan Repost: A Devotional Music Concert on 15 May 2026 at Oracle Lifestyle Epoma, AAU.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
