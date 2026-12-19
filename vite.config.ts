@@ -28,6 +28,12 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      // Never ship source maps: the deployed site only serves minified bundles,
+      // so the original source files can't be reconstructed from the browser.
+      sourcemap: false,
+      minify: true,
+    },
     // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
     // with HMR disabled cannot split React across mismatched .vite/deps hashes.
     optimizeDeps: {
