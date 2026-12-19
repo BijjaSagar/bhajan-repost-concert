@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import {
+  ChairStyle,
   FULL_ARENA_CAMERA,
   MAIN_RAMP_LOOK_TARGET,
   MAIN_RAMP_SINGER_POS,
@@ -9,24 +15,24 @@ import {
   SECTION_MAP,
   SeatData,
   SectionId,
-  VENUE_SECTIONS,
-  VenueSection,
+  sectionBounds,
 } from '../data/venueData';
-import {
-  createContactShadowTexture,
-  createFloorGridTexture,
-  createRampSurfaceTexture,
-  createSectionLabelTexture,
-  createStageBackdropTexture,
-} from './proceduralTextures';
+import { createAtmosphere, createSkyDome, sampleAtmosphere } from './atmosphere';
+import { createSeatedPersonGeometry, disposeChairGeometries, getChairGeometry } from './builders/chairs';
+import { buildNature, NatureRig } from './builders/nature';
+import { buildEnvironment, EnvironmentRig } from './builders/environment';
+import { AudioFrame, buildStageRig, StageRig } from './builders/stage';
+import { createGlowTexture, mulberry32 } from './textures';
 
 export type CameraMode = 'arena' | 'section' | 'seat' | 'ramp';
+export type { AudioFrame };
 
 export interface SceneCallbacks {
   onSeatClick: (seat: SeatData) => void;
   onSeatHover: (seat: SeatData | null, screenPos?: { x: number; y: number }) => void;
   onSectionClick: (sectionId: SectionId) => void;
   onCameraFlightStateChange?: (isFlying: boolean) => void;
+  onReady?: () => void;
 }
 
 interface CameraFlight {
@@ -38,15 +44,24 @@ interface CameraFlight {
   endPos: THREE.Vector3;
   startTarget: THREE.Vector3;
   endTarget: THREE.Vector3;
+  mode: CameraMode;
 }
 
-// Reusable scratch math objects (zero GC in render loop)
+interface ChairBatch {
+  style: ChairStyle;
+  fabric: THREE.InstancedMesh;
+  frame: THREE.InstancedMesh;
+  seats: SeatData[];
+}
+
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _color = new THREE.Color();
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
+const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3(1, 1, 1);
+const UP = new THREE.Vector3(0, 1, 0);
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -63,37 +78,57 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
-function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+/** Smooth, slightly soft ease for cinematic flights */
+function easeInOutSine(t: number) {
+  return -(Math.cos(Math.PI * t) - 1) / 2;
+}
+function easeOutQuint(t: number) {
+  return 1 - Math.pow(1 - t, 5);
 }
 
 export class ArenaSceneManager {
   private container: HTMLElement;
   private callbacks: SceneCallbacks;
   private seats: SeatData[];
-  private seatIndexMap = new Map<string, number>();
+  private seatById = new Map<string, SeatData>();
+  private seatInstance = new Map<string, { batch: ChairBatch; index: number }>();
 
+  private quality: 'high' | 'low';
   private isSoftwareGl: boolean;
   private prefersReducedMotion: boolean;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private raycaster = new THREE.Raycaster();
   private pointer = new THREE.Vector2();
 
-  private seatInstancedMesh!: THREE.InstancedMesh;
-  private loungeChairInstancedMesh!: THREE.InstancedMesh;
-  private seatLookupByInstance: SeatData[] = [];
-  private loungeLookupByInstance: SeatData[] = [];
+  private sky!: ReturnType<typeof createSkyDome>;
+  private hemi!: THREE.HemisphereLight;
+  private keyLight!: THREE.DirectionalLight;
+  private atm = createAtmosphere();
+  private hour = 19.5;
+  private targetHour = 19.5;
 
-  private sectionFloorMeshes: THREE.Mesh[] = [];
+  private env!: EnvironmentRig;
+  private stage!: StageRig;
+  private batches: ChairBatch[] = [];
+  private fabricMeshes: THREE.InstancedMesh[] = [];
+
+  private crowdBody!: THREE.InstancedMesh;
+  private crowdHeads: THREE.InstancedMesh[] = [];
+  private crowdBase: Array<{ pos: THREE.Vector3; yaw: number; phase: number; energy: number; scale: number; head: number; headIdx: number }> = [];
+  private phoneLights!: THREE.Points;
+  private phoneIdx: number[] = [];
+
   private selectionBeacon!: THREE.Group;
+  private beaconMat!: THREE.MeshBasicMaterial;
   private sightlineArcMesh: THREE.Mesh | null = null;
-  private singerGroup!: THREE.Group;
-  private singerRightArm!: THREE.Group;
-  private templeFlagMesh!: THREE.Mesh;
-  private spotBeamMesh!: THREE.Mesh;
+  private sightlineMat: THREE.MeshBasicMaterial | null = null;
+  private sectionMaterials = new Map<SectionId, THREE.MeshStandardMaterial[]>();
+  private highlightedSection: SectionId | null = null;
 
   private previewSeatId: string | null = null;
   private hoveredSeatId: string | null = null;
@@ -104,1134 +139,557 @@ export class ArenaSceneManager {
   private flight: CameraFlight = {
     active: false,
     elapsed: 0,
-    duration: 1.35,
+    duration: 1.6,
     startPos: new THREE.Vector3(),
     controlPos: new THREE.Vector3(),
     endPos: new THREE.Vector3(),
     startTarget: new THREE.Vector3(),
     endTarget: new THREE.Vector3(),
+    mode: 'arena',
   };
 
-  private clock = new THREE.Clock();
+  private audioProvider: (() => AudioFrame) | null = null;
+  private lastFrame = 0;
+  private elapsed = 0;
   private frameId = 0;
   private disposed = false;
   private lastHoverRaycast = 0;
+  private lastInteraction = 0;
   private pointerDownPos = { x: 0, y: 0 };
-
   private disposables: Array<{ dispose: () => void }> = [];
+  private pmrem!: THREE.PMREMGenerator;
+  private roomEnv: THREE.Texture | null = null;
+  private skyEnv: THREE.WebGLRenderTarget | null = null;
+  private skyEnvScene = new THREE.Scene();
+  private lastEnvHour = -1;
+  private nature!: NatureRig;
+  private gtao: GTAOPass | null = null;
 
-  constructor(
-    container: HTMLElement,
-    seats: SeatData[],
-    callbacks: SceneCallbacks,
-  ) {
+  constructor(container: HTMLElement, seats: SeatData[], callbacks: SceneCallbacks) {
     this.container = container;
     this.seats = seats;
     this.callbacks = callbacks;
-    seats.forEach((s, idx) => this.seatIndexMap.set(s.id, idx));
+    seats.forEach((s) => this.seatById.set(s.id, s));
 
-    this.isSoftwareGl = detectSoftwareWebGL();
+    const forced = new URLSearchParams(window.location.search).get('quality');
+    this.isSoftwareGl = forced === 'high' ? false : detectSoftwareWebGL();
+    const coarse = typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches;
+    this.quality = forced === 'low' || this.isSoftwareGl || (coarse && window.innerWidth < 900) ? 'low' : 'high';
     this.prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
 
-    // 1. Renderer
+    /* Renderer */
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer: false,
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2),
-    );
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.quality === 'high' ? 1.75 : 1.5));
+    this.renderer.shadowMap.enabled = this.quality === 'high' && new URLSearchParams(window.location.search).get('shadows') !== '0';
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
     this.renderer.setSize(width, height);
-    this.renderer.domElement.style.display = 'block';
-    this.renderer.domElement.style.width = '100%';
-    this.renderer.domElement.style.height = '100%';
+    Object.assign(this.renderer.domElement.style, { display: 'block', width: '100%', height: '100%', touchAction: 'none' });
     container.appendChild(this.renderer.domElement);
 
-    // 2. Scene & Fog
+    /* Scene */
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0f0607);
-    this.scene.fog = new THREE.FogExp2(0x0f0607, 0.0082);
+    this.scene.fog = new THREE.Fog(0x2a1a4e, 75, 320);
 
-    // 3. Studio Environment Reflection (RoomEnvironment)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envTex = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environment = envTex;
-    this.disposables.push(envTex);
-    pmrem.dispose();
+    this.roomEnv = envTex;
 
-    // 4. Camera & OrbitControls
-    this.camera = new THREE.PerspectiveCamera(48, width / height, 0.2, 220);
-    this.camera.position.set(...FULL_ARENA_CAMERA.position);
-
+    /* Camera & controls */
+    this.camera = new THREE.PerspectiveCamera(46, width / height, 0.1, 900);
+    this.camera.position.set(78, 52, 110);
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
-    this.controls.target.set(...FULL_ARENA_CAMERA.target);
+    this.controls.target.set(0, 0, 0);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.06;
-    this.controls.maxPolarAngle = Math.PI * 0.485;
-    this.controls.minDistance = 0.8;
-    this.controls.maxDistance = 78;
-    this.controls.panSpeed = 0.75;
-    this.controls.rotateSpeed = 0.65;
-    this.controls.update();
-
-    // Cancel automated camera shuttle if user takes manual control
+    this.controls.dampingFactor = 0.07;
+    this.applyControlLimits('arena');
     this.controls.addEventListener('start', this.handleControlsStart);
 
-    // 5. Build Scene Architecture
-    this.setupLighting();
-    this.buildCourtyardEnvironment();
-    this.buildStageComplex();
-    this.buildMainRampAndSinger();
-    this.buildArenaSections();
-    this.buildInteractiveSeats();
+    /* Post-processing (bloom makes festoons, beams & screens glow) */
+    if (!this.isSoftwareGl) {
+      const qp = new URLSearchParams(window.location.search);
+      const pr = this.renderer.getPixelRatio();
+      const rt = new THREE.WebGLRenderTarget(width * pr, height * pr, {
+        type: THREE.HalfFloatType,
+        samples: qp.get('msaa') === '0' ? 0 : this.quality === 'high' ? 4 : 2,
+      });
+      this.composer = new EffectComposer(this.renderer, rt);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      if (this.quality === 'high' && qp.get('ao') !== '0') {
+        this.gtao = new GTAOPass(this.scene, this.camera, width, height);
+        this.gtao.updateGtaoMaterial({ radius: 0.55, distanceExponent: 1.4, thickness: 1.2, scale: 1.1, samples: 12, distanceFallOff: 1 });
+        this.gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+        this.gtao.blendIntensity = 0.9;
+        this.composer.addPass(this.gtao);
+      }
+      const scale = this.quality === 'high' ? 0.5 : 0.35;
+      this.bloom = new UnrealBloomPass(new THREE.Vector2(width * scale, height * scale), 0.6, 0.55, 0.86);
+      this.composer.addPass(this.bloom);
+      this.composer.addPass(new OutputPass());
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(width, height);
+    }
+
+    /* Build the world */
+    this.buildSkyAndLights();
+    const aniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.env = buildEnvironment({ aniso, quality: this.quality });
+    this.scene.add(this.env.group);
+    this.env.sectionFloors.forEach((m) => {
+      const id = m.userData.sectionId as SectionId;
+      const mats = (Array.isArray(m.material) ? m.material : [m.material]).filter(
+        (mat): mat is THREE.MeshStandardMaterial => (mat as THREE.MeshStandardMaterial).isMeshStandardMaterial && !!(mat as THREE.MeshStandardMaterial).map,
+      );
+      const list = this.sectionMaterials.get(id) ?? [];
+      mats.forEach((mm) => {
+        if (!list.includes(mm)) list.push(mm);
+      });
+      this.sectionMaterials.set(id, list);
+    });
+    this.nature = buildNature({ aniso, quality: this.quality });
+    this.scene.add(this.nature.group);
+    this.stage = buildStageRig({ aniso, quality: this.quality });
+    this.scene.add(this.stage.group);
+    this.buildChairs();
+    this.buildCrowd();
     this.buildSelectionBeacon();
 
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
-
-    // 6. Bind Events
+    this.setShowHour(this.targetHour, true);
     this.bindEvents();
+    if (import.meta.env.DEV) (window as unknown as { __arena: unknown }).__arena = this;
 
-    // 7. Start Paced Render Loop
-    this.clock.start();
+    // Cinematic intro glide
+    this.flyTo(new THREE.Vector3(...FULL_ARENA_CAMERA.position), new THREE.Vector3(...FULL_ARENA_CAMERA.target), 3.2, 10, 'arena', true);
+
+    this.lastFrame = performance.now();
     this.tick();
+    requestAnimationFrame(() => this.callbacks.onReady?.());
   }
 
-  private handleControlsStart = () => {
-    if (this.flight.active) {
-      this.flight.active = false;
-      this.callbacks.onCameraFlightStateChange?.(false);
-    }
-  };
+  /* ================================================================ */
+  /* Public API                                                       */
+  /* ================================================================ */
 
-  private setupLighting() {
-    // Cool/Warm Hemisphere fill
-    const hemi = new THREE.HemisphereLight(0x4b3b68, 0x220c0e, 0.9);
-    hemi.position.set(0, 40, 0);
-    this.scene.add(hemi);
-
-    // Primary Warm Key Directional Light (Shadow Caster #1)
-    const keyLight = new THREE.DirectionalLight(0xffe6bd, 1.55);
-    keyLight.position.set(20, 38, 22);
-    keyLight.target.position.set(0, 0, -4);
-    this.scene.add(keyLight.target);
-    if (!this.isSoftwareGl) {
-      keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(2048, 2048);
-      keyLight.shadow.camera.near = 5;
-      keyLight.shadow.camera.far = 95;
-      const d = 34;
-      keyLight.shadow.camera.left = -d;
-      keyLight.shadow.camera.right = d;
-      keyLight.shadow.camera.top = d;
-      keyLight.shadow.camera.bottom = -d;
-      keyLight.shadow.bias = -0.0005;
-      keyLight.shadow.normalBias = 0.02;
-    }
-    this.scene.add(keyLight);
-
-    // Rim Backlight separating stage temple silhouette
-    const rimLight = new THREE.DirectionalLight(0xff8c42, 0.85);
-    rimLight.position.set(-18, 24, -36);
-    this.scene.add(rimLight);
-
-    // Dedicated Golden SpotLight on the Main Ramp Singer (Shadow Caster #2)
-    const rampSpot = new THREE.SpotLight(0xffcf6b, 42, 42, Math.PI / 7, 0.45, 1.4);
-    rampSpot.position.set(0, 15.5, -5.5);
-    rampSpot.target.position.set(...MAIN_RAMP_SINGER_POS);
-    this.scene.add(rampSpot.target);
-    if (!this.isSoftwareGl) {
-      rampSpot.castShadow = true;
-      rampSpot.shadow.mapSize.set(1024, 1024);
-      rampSpot.shadow.bias = -0.0003;
-    }
-    this.scene.add(rampSpot);
-
-    // Crimson & Cobalt atmospheric wash on main stage
-    const stageWarmWash = new THREE.PointLight(0xff5a2a, 18, 26, 1.5);
-    stageWarmWash.position.set(0, 7.5, -20.5);
-    this.scene.add(stageWarmWash);
-
-    const cobaltAccentLeft = new THREE.PointLight(0x2b59ff, 12, 22, 1.6);
-    cobaltAccentLeft.position.set(-10, 5.5, -18.5);
-    this.scene.add(cobaltAccentLeft);
-
-    const cobaltAccentRight = new THREE.PointLight(0x2b59ff, 12, 22, 1.6);
-    cobaltAccentRight.position.set(10, 5.5, -18.5);
-    this.scene.add(cobaltAccentRight);
+  public setAudioProvider(fn: (() => AudioFrame) | null) {
+    this.audioProvider = fn;
   }
 
-  private buildCourtyardEnvironment() {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-    const floorTex = createFloorGridTexture(maxAniso);
-    this.disposables.push(floorTex);
-
-    // Expansive courtyard ground (never floating in an empty void)
-    const groundGeo = new THREE.CircleGeometry(110, 64);
-    const groundMat = new THREE.MeshStandardMaterial({
-      map: floorTex,
-      roughness: 0.88,
-      metalness: 0.08,
-    });
-    const ground = new THREE.Mesh(groundGeo, groundMat);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.02;
-    ground.receiveShadow = true;
-    this.scene.add(ground);
-    this.disposables.push(groundGeo, groundMat);
-
-    // Arena boundary plinth perimeter with warm saffron rim lighting
-    const arenaPadGeo = new THREE.BoxGeometry(42, 0.14, 56);
-    const arenaPadMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1011,
-      roughness: 0.82,
-      metalness: 0.15,
-    });
-    const arenaPad = new THREE.Mesh(arenaPadGeo, arenaPadMat);
-    arenaPad.position.set(0, -0.04, 0.5);
-    arenaPad.receiveShadow = true;
-    this.scene.add(arenaPad);
-    this.disposables.push(arenaPadGeo, arenaPadMat);
-
-    // Perimeter festive torana light pillars (InstancedMesh > 16 pillars)
-    const pillarGeo = new THREE.CylinderGeometry(0.18, 0.24, 6.2, 10);
-    const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x451215,
-      roughness: 0.45,
-      metalness: 0.55,
-    });
-    const lanternGeo = new THREE.SphereGeometry(0.32, 12, 12);
-    const lanternMat = new THREE.MeshStandardMaterial({
-      color: 0xffd166,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 1.8,
-      roughness: 0.2,
-    });
-
-    const pillarPositions: Array<[number, number]> = [];
-    for (let z = -22; z <= 26; z += 8) {
-      pillarPositions.push([-22.5, z], [22.5, z]);
-    }
-    for (let x = -16; x <= 16; x += 8) {
-      pillarPositions.push([x, 28.5]);
-    }
-
-    const pillarInst = new THREE.InstancedMesh(pillarGeo, pillarMat, pillarPositions.length);
-    const lanternInst = new THREE.InstancedMesh(lanternGeo, lanternMat, pillarPositions.length);
-    const dummy = new THREE.Object3D();
-
-    pillarPositions.forEach(([px, pz], idx) => {
-      dummy.position.set(px, 3.1, pz);
-      dummy.rotation.set(0, 0, 0);
-      dummy.scale.set(1, 1, 1);
-      dummy.updateMatrix();
-      pillarInst.setMatrixAt(idx, dummy.matrix);
-
-      dummy.position.set(px, 6.45, pz);
-      dummy.updateMatrix();
-      lanternInst.setMatrixAt(idx, dummy.matrix);
-    });
-    pillarInst.computeBoundingSphere();
-    lanternInst.computeBoundingSphere();
-    this.scene.add(pillarInst, lanternInst);
-    this.disposables.push(pillarGeo, pillarMat, lanternGeo, lanternMat);
+  /** Show time in hours, 16 (4 PM) → 22 (10 PM). Transitions smoothly. */
+  public setShowHour(hour: number, immediate = false) {
+    this.targetHour = THREE.MathUtils.clamp(hour, 16, 22);
+    if (immediate || this.prefersReducedMotion) this.hour = this.targetHour;
   }
 
-  private buildStageComplex() {
-    const stageGroup = new THREE.Group();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+  public highlightSection(id: SectionId | null) {
+    this.highlightedSection = id;
+    this.sectionMaterials.forEach((mats) => mats.forEach((m) => m.emissive.setRGB(0, 0, 0)));
+  }
 
-    // 1. Primary Stage Deck (X: -12.5..12.5, Z: -25..-18, y = 1.8)
-    const deckGeo = new THREE.BoxGeometry(25, 1.8, 7.2);
-    const deckMat = new THREE.MeshStandardMaterial({
-      color: 0x261a1b,
-      roughness: 0.55,
-      metalness: 0.25,
+  public syncSeatStates(previewSeatId: string | null, cartSeatIds: Set<string>, bookedSeatIds: Set<string>) {
+    this.previewSeatId = previewSeatId;
+    this.cartSeatIds = cartSeatIds;
+    this.bookedSeatIds = bookedSeatIds;
+    this.refreshSeatColors();
+
+    const previewSeat = previewSeatId ? this.seatById.get(previewSeatId) ?? null : null;
+    if (previewSeat) {
+      // hidden while you are sitting in the seat (the camera would be inside it)
+      this.selectionBeacon.visible = this.currentMode !== 'seat';
+      this.selectionBeacon.position.set(previewSeat.position[0], previewSeat.position[1], previewSeat.position[2]);
+    } else {
+      this.selectionBeacon.visible = false;
+    }
+    this.updateSightlineArc(this.currentMode === 'seat' ? null : previewSeat);
+  }
+
+  public flyToFullArena() {
+    this.flyTo(new THREE.Vector3(...FULL_ARENA_CAMERA.position), new THREE.Vector3(...FULL_ARENA_CAMERA.target), 1.9, 6, 'arena');
+    const previewSeat = this.previewSeatId ? this.seatById.get(this.previewSeatId) ?? null : null;
+    this.updateSightlineArc(previewSeat);
+  }
+
+  public flyToRampSinger() {
+    this.flyTo(new THREE.Vector3(...RAMP_SINGER_CAMERA.position), new THREE.Vector3(...RAMP_SINGER_CAMERA.target), 1.8, 3, 'ramp');
+  }
+
+  public flyToSection(sectionId: SectionId) {
+    const sec = SECTION_MAP[sectionId];
+    const b = sectionBounds(sec);
+    const cx = (b.minX + b.maxX) / 2;
+    const cz = (b.minZ + b.maxZ) / 2;
+    // stand behind/outside the section looking across it toward the ramp
+    const dir = new THREE.Vector3(cx - MAIN_RAMP_SINGER_POS[0], 0, cz - MAIN_RAMP_SINGER_POS[2]).normalize();
+    const reach = sec.elevated ? 7 : 9;
+    const pos = new THREE.Vector3(cx + dir.x * reach, (sec.elevated ? 9 : 7.5) + Math.max(0, cz) * 0.15, cz + dir.z * reach);
+    const target = new THREE.Vector3(cx * 0.35, 1.2, (cz + MAIN_RAMP_SINGER_POS[2]) / 2);
+    this.flyTo(pos, target, 1.7, 3.5, 'section');
+    this.highlightSection(sectionId);
+  }
+
+  public flyToSeat(seat: SeatData) {
+    const endPos = new THREE.Vector3(...seat.eyePosition);
+    const endTarget = new THREE.Vector3(...seat.lookTarget);
+    const dist = this.camera.position.distanceTo(endPos);
+    const arcLift = Math.min(8, Math.max(1.6, dist * 0.22));
+    const duration = Math.min(2.1, Math.max(1.15, dist * 0.04));
+    this.updateSightlineArc(null);
+    this.flyTo(endPos, endTarget, duration, arcLift, 'seat');
+  }
+
+  /* ================================================================ */
+  /* World building                                                   */
+  /* ================================================================ */
+
+  private buildSkyAndLights() {
+    this.sky = createSkyDome();
+    this.scene.add(this.sky);
+    this.disposables.push(this.sky.geometry, this.sky.material);
+
+    this.hemi = new THREE.HemisphereLight(0xbfe0ff, 0x6f8a45, 1.2);
+    this.scene.add(this.hemi);
+
+    this.keyLight = new THREE.DirectionalLight(0xfff4e0, 2.5);
+    this.keyLight.target.position.set(0, 0, -2);
+    this.scene.add(this.keyLight.target);
+    if (this.quality === 'high') {
+      this.keyLight.castShadow = true;
+      this.keyLight.shadow.mapSize.set(4096, 4096);
+      this.keyLight.shadow.radius = 3;
+      const d = 42;
+      Object.assign(this.keyLight.shadow.camera, { left: -d, right: d, top: d, bottom: -d, near: 10, far: 220 });
+      this.keyLight.shadow.bias = -0.0004;
+      this.keyLight.shadow.normalBias = 0.03;
+    }
+    this.scene.add(this.keyLight);
+  }
+
+  private buildChairs() {
+    const groups = new Map<ChairStyle, SeatData[]>();
+    this.seats.forEach((s) => {
+      const style = SECTION_MAP[s.sectionId].chairStyle;
+      const list = groups.get(style) ?? [];
+      list.push(s);
+      groups.set(style, list);
     });
-    const deck = new THREE.Mesh(deckGeo, deckMat);
-    deck.position.set(0, 0.9, -21.6);
-    deck.castShadow = true;
-    deck.receiveShadow = true;
-    stageGroup.add(deck);
 
-    // Crimson & Gold Front Fascia Trim
-    const fasciaGeo = new THREE.BoxGeometry(25.2, 0.35, 7.4);
-    const fasciaMat = new THREE.MeshStandardMaterial({
-      color: 0x8c0b0e,
-      roughness: 0.4,
-      metalness: 0.45,
+    const frameColors: Record<ChairStyle, { color: string; rough: number; metal: number }> = {
+      concert: { color: '#2a2a31', rough: 0.35, metal: 0.85 },
+      premium: { color: '#c9a24a', rough: 0.25, metal: 1 },
+      lounge: { color: '#6b4a2e', rough: 0.5, metal: 0.1 },
+    };
+
+    groups.forEach((list, style) => {
+      const geo = getChairGeometry(style);
+      const fabricMat = new THREE.MeshPhysicalMaterial({
+        color: 0xffffff,
+        roughness: 0.78,
+        metalness: 0,
+        sheen: 0.8,
+        sheenRoughness: 0.45,
+        sheenColor: new THREE.Color('#ffffff'),
+      });
+      const fc = frameColors[style];
+      const frameMat = new THREE.MeshStandardMaterial({ color: fc.color, roughness: fc.rough, metalness: fc.metal });
+      const fabric = new THREE.InstancedMesh(geo.fabric, fabricMat, list.length);
+      const frame = new THREE.InstancedMesh(geo.frame, frameMat, list.length);
+      const batch: ChairBatch = { style, fabric, frame, seats: list };
+      list.forEach((seat, i) => {
+        _quat.setFromAxisAngle(UP, seat.yaw);
+        _mat4.compose(_v1.set(seat.position[0], seat.position[1], seat.position[2]), _quat, _scale);
+        fabric.setMatrixAt(i, _mat4);
+        frame.setMatrixAt(i, _mat4);
+        this.seatInstance.set(seat.id, { batch, index: i });
+      });
+      fabric.castShadow = this.quality === 'high';
+      fabric.receiveShadow = true;
+      frame.castShadow = this.quality === 'high' && style !== 'concert';
+      fabric.computeBoundingSphere();
+      frame.computeBoundingSphere();
+      fabric.userData.batch = batch;
+      this.scene.add(fabric, frame);
+      this.batches.push(batch);
+      this.fabricMeshes.push(fabric);
+      this.disposables.push(fabricMat, frameMat);
     });
-    const fascia = new THREE.Mesh(fasciaGeo, fasciaMat);
-    fascia.position.set(0, 1.65, -21.6);
-    stageGroup.add(fascia);
+    this.refreshSeatColors();
+  }
 
-    const goldTrimGeo = new THREE.BoxGeometry(25.3, 0.1, 7.5);
-    const goldMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xd97706,
-      emissiveIntensity: 0.55,
-      metalness: 0.85,
-      roughness: 0.2,
-    });
-    const goldTrim = new THREE.Mesh(goldTrimGeo, goldMat);
-    goldTrim.position.set(0, 1.82, -21.6);
-    stageGroup.add(goldTrim);
+  private buildCrowd() {
+    const reserved = this.seats.filter((s) => s.isReserved);
+    const geo = createSeatedPersonGeometry();
+    this.disposables.push(geo.body, geo.headShort, geo.headLong);
+    const bodyMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82 });
+    const headMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.55 });
+    this.disposables.push(bodyMat, headMat);
+    const rnd = mulberry32(77);
+    const heads = reserved.map(() => (rnd() < 0.45 ? 1 : 0));
+    const counts = [heads.filter((h) => h === 0).length, heads.filter((h) => h === 1).length];
+    this.crowdBody = new THREE.InstancedMesh(geo.body, bodyMat, reserved.length);
+    this.crowdHeads = [new THREE.InstancedMesh(geo.headShort, headMat, counts[0]), new THREE.InstancedMesh(geo.headLong, headMat, counts[1])];
+    const outfit = ['#f4b400', '#e0142c', '#fff3e0', '#00a69b', '#ff7b00', '#2f45ff', '#ffffff', '#ffc21a', '#c2185b', '#2ec4b6', '#f72585', '#8bc34a', '#ff8a65'];
+    const skins = ['#8d5a3b', '#a8724f', '#c68b62', '#7a4b31', '#b97f58', '#d9a27a', '#9c6644'];
+    const phonePositions: number[] = [];
+    const idx = [0, 0];
 
-    // 2. Luminous Bhajan Repost LED Backdrop Screen
-    const backdropTex = createStageBackdropTexture(maxAniso);
-    const screenGeo = new THREE.PlaneGeometry(18.5, 9.2);
-    const screenMat = new THREE.MeshStandardMaterial({
-      map: backdropTex,
-      emissiveMap: backdropTex,
-      emissive: new THREE.Color(0xffffff),
-      emissiveIntensity: 0.72,
-      roughness: 0.35,
-      metalness: 0.1,
-    });
-    const screen = new THREE.Mesh(screenGeo, screenMat);
-    screen.position.set(0, 6.45, -24.7);
-    stageGroup.add(screen);
-
-    // Screen metallic truss frame
-    const frameGeo = new THREE.BoxGeometry(19.2, 9.8, 0.45);
-    const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x181416,
-      metalness: 0.8,
-      roughness: 0.28,
-    });
-    const frame = new THREE.Mesh(frameGeo, frameMat);
-    frame.position.set(0, 6.45, -24.98);
-    stageGroup.add(frame);
-
-    // 3. Temple Mandap Arch & Golden Kalash Finials over Stage
-    const archCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-11.5, 1.8, -23.4),
-      new THREE.Vector3(-10.2, 9.8, -23.4),
-      new THREE.Vector3(0, 12.6, -23.4),
-      new THREE.Vector3(10.2, 9.8, -23.4),
-      new THREE.Vector3(11.5, 1.8, -23.4),
-    ]);
-    const archGeo = new THREE.TubeGeometry(archCurve, 40, 0.28, 12, false);
-    const brassMat = new THREE.MeshPhysicalMaterial({
-      color: 0xf59e0b,
-      metalness: 0.92,
-      roughness: 0.18,
-      clearcoat: 0.6,
-    });
-    const archMesh = new THREE.Mesh(archGeo, brassMat);
-    stageGroup.add(archMesh);
-
-    // Golden Kalash Finial at Peak of Stage Arch (LatheGeometry)
-    const kalashPts = [
-      new THREE.Vector2(0, 0),
-      new THREE.Vector2(0.45, 0.15),
-      new THREE.Vector2(0.55, 0.55),
-      new THREE.Vector2(0.28, 0.95),
-      new THREE.Vector2(0.36, 1.15),
-      new THREE.Vector2(0.08, 1.65),
-      new THREE.Vector2(0, 1.85),
-    ];
-    const kalashGeo = new THREE.LatheGeometry(kalashPts, 24);
-    const kalash = new THREE.Mesh(kalashGeo, brassMat);
-    kalash.position.set(0, 12.55, -23.4);
-    stageGroup.add(kalash);
-
-    // Fluttering Saffron Flag above Kalash
-    const flagGeo = new THREE.PlaneGeometry(1.9, 0.85, 8, 2);
-    const flagMat = new THREE.MeshStandardMaterial({
-      color: 0xff8c00,
-      emissive: 0xd97706,
-      emissiveIntensity: 0.35,
-      side: THREE.DoubleSide,
-      roughness: 0.5,
-    });
-    this.templeFlagMesh = new THREE.Mesh(flagGeo, flagMat);
-    this.templeFlagMesh.position.set(0.95, 14.1, -23.4);
-    stageGroup.add(this.templeFlagMesh);
-
-    // 4. Twin Flanking Line-Array Speaker Towers (Composite Groups)
-    const spkCabGeo = new THREE.BoxGeometry(1.4, 0.55, 0.95);
-    const spkMat = new THREE.MeshStandardMaterial({
-      color: 0x16161a,
-      roughness: 0.55,
-      metalness: 0.35,
-    });
-    const trussColGeo = new THREE.BoxGeometry(0.45, 8.8, 0.45);
-    [-11.4, 11.4].forEach((sx) => {
-      const tower = new THREE.Group();
-      tower.position.set(sx, 1.8, -19.2);
-
-      const trussCol = new THREE.Mesh(trussColGeo, frameMat);
-      trussCol.position.set(0, 4.4, -0.5);
-      tower.add(trussCol);
-
-      for (let i = 0; i < 5; i++) {
-        const cab = new THREE.Mesh(spkCabGeo, spkMat);
-        cab.position.set(0, 4.6 + i * 0.65, 0.35);
-        cab.rotation.x = 0.08 * (4 - i);
-        tower.add(cab);
+    reserved.forEach((seat, i) => {
+      const chair = getChairGeometry(SECTION_MAP[seat.sectionId].chairStyle);
+      const base = new THREE.Vector3(seat.position[0], seat.position[1] + chair.seatHeight, seat.position[2]);
+      base.x += Math.sin(seat.yaw) * 0.04;
+      base.z += Math.cos(seat.yaw) * 0.04;
+      const head = heads[i];
+      this.crowdBase.push({ pos: base, yaw: seat.yaw, phase: rnd() * Math.PI * 2, energy: 0.4 + rnd() * 0.6, scale: 0.92 + rnd() * 0.16, head, headIdx: idx[head]++ });
+      this.crowdBody.setColorAt(i, _color.set(outfit[Math.floor(rnd() * outfit.length)]));
+      const h = this.crowdBase[i];
+      this.crowdHeads[head].setColorAt(h.headIdx, _color.set(skins[Math.floor(rnd() * skins.length)]));
+      if (rnd() < 0.28) {
+        this.phoneIdx.push(i);
+        phonePositions.push(base.x, base.y + 1.0, base.z);
       }
-      stageGroup.add(tower);
+    });
+    this.updateCrowd(0, 0, 0);
+    const sh = this.quality === 'high';
+    this.crowdBody.castShadow = sh;
+    this.crowdBody.receiveShadow = true;
+    this.scene.add(this.crowdBody);
+    this.crowdHeads.forEach((m) => {
+      m.castShadow = sh;
+      this.scene.add(m);
     });
 
-    // 5. Devotional Ensemble Instruments on Stage Risers (Tanpura & Dholak)
-    const riserGeo = new THREE.BoxGeometry(3.6, 0.35, 2.6);
-    const riserMat = new THREE.MeshStandardMaterial({
-      color: 0x5c0a0d,
-      roughness: 0.6,
-    });
-    [-5.2, 5.2].forEach((rx) => {
-      const riser = new THREE.Mesh(riserGeo, riserMat);
-      riser.position.set(rx, 1.98, -21.2);
-      stageGroup.add(riser);
-    });
-
-    // Composite Tanpura on left riser
-    const tanpura = new THREE.Group();
-    tanpura.position.set(-5.2, 2.16, -21.0);
-    const gourdGeo = new THREE.SphereGeometry(0.38, 18, 14);
-    const woodMat = new THREE.MeshStandardMaterial({
-      color: 0x8b4513,
-      roughness: 0.35,
-      metalness: 0.12,
-    });
-    const gourd = new THREE.Mesh(gourdGeo, woodMat);
-    gourd.scale.set(1, 0.72, 1.15);
-    gourd.position.y = 0.28;
-    const neckGeo = new THREE.CylinderGeometry(0.055, 0.075, 1.35, 10);
-    const neck = new THREE.Mesh(neckGeo, woodMat);
-    neck.position.set(0, 0.92, -0.15);
-    neck.rotation.x = -0.25;
-    tanpura.add(gourd, neck);
-    stageGroup.add(tanpura);
-
-    // Composite Dholak on right riser
-    const dholak = new THREE.Group();
-    dholak.position.set(5.2, 2.42, -21.0);
-    const drumGeo = new THREE.CylinderGeometry(0.24, 0.26, 0.85, 18);
-    const drum = new THREE.Mesh(drumGeo, woodMat);
-    drum.rotation.z = Math.PI / 2;
-    const headGeo = new THREE.CylinderGeometry(0.25, 0.25, 0.06, 18);
-    const parchmentMat = new THREE.MeshStandardMaterial({
-      color: 0xf5e8d0,
-      roughness: 0.7,
-    });
-    const headL = new THREE.Mesh(headGeo, parchmentMat);
-    headL.rotation.z = Math.PI / 2;
-    headL.position.x = -0.44;
-    const headR = new THREE.Mesh(headGeo, parchmentMat);
-    headR.rotation.z = Math.PI / 2;
-    headR.position.x = 0.44;
-    dholak.add(drum, headL, headR);
-    stageGroup.add(dholak);
-
-    // Stage floor label
-    const stageLabelTex = createSectionLabelTexture('MAIN STAGE', 'ENSEMBLE & MANDAP', maxAniso, true);
-    const stageLabelMesh = new THREE.Mesh(
-      new THREE.PlaneGeometry(8.5, 2.6),
-      new THREE.MeshBasicMaterial({ map: stageLabelTex, transparent: true, depthWrite: false }),
-    );
-    stageLabelMesh.rotation.x = -Math.PI / 2;
-    stageLabelMesh.position.set(0, 1.85, -20.2);
-    stageGroup.add(stageLabelMesh);
-
-    this.scene.add(stageGroup);
-    this.disposables.push(
-      backdropTex,
-      deckGeo,
-      deckMat,
-      fasciaGeo,
-      fasciaMat,
-      goldTrimGeo,
-      goldMat,
-      screenGeo,
-      screenMat,
-      frameGeo,
-      frameMat,
-      archGeo,
-      brassMat,
-      kalashGeo,
-      flagGeo,
-      flagMat,
-      spkCabGeo,
-      spkMat,
-      trussColGeo,
-      riserGeo,
-      riserMat,
-      gourdGeo,
-      woodMat,
-      neckGeo,
-      drumGeo,
-      headGeo,
-      parchmentMat,
-      stageLabelTex,
-    );
-  }
-
-  private buildMainRampAndSinger() {
-    const rampGroup = new THREE.Group();
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-
-    // T-shaped Ramp + Central Octagonal Bulge matching the floorplan exactly
-    const rampShape = new THREE.Shape();
-    rampShape.moveTo(-1.75, 18.0); // Z = -18.0
-    rampShape.lineTo(1.75, 18.0);
-    rampShape.lineTo(1.75, 11.4); // Z = -11.4
-    rampShape.lineTo(3.2, 10.2); // Bulge out for central RAMP
-    rampShape.lineTo(3.2, 6.2); // Z = -6.2
-    rampShape.lineTo(1.75, 5.0);
-    rampShape.lineTo(1.75, -2.8); // Z = +2.8
-    rampShape.lineTo(-1.75, -2.8);
-    rampShape.lineTo(-1.75, 5.0);
-    rampShape.lineTo(-3.2, 6.2);
-    rampShape.lineTo(-3.2, 10.2);
-    rampShape.lineTo(-1.75, 11.4);
-    rampShape.closePath();
-
-    const rampGeo = new THREE.ExtrudeGeometry(rampShape, {
-      depth: 1.55,
-      bevelEnabled: true,
-      bevelThickness: 0.08,
-      bevelSize: 0.08,
-      bevelSegments: 2,
-    });
-
-    const rampTex = createRampSurfaceTexture(maxAniso);
-    const rampMat = new THREE.MeshStandardMaterial({
-      color: 0x3b2a2d,
-      roughness: 0.48,
-      metalness: 0.25,
-    });
-    const rampMesh = new THREE.Mesh(rampGeo, rampMat);
-    rampMesh.rotation.x = -Math.PI / 2;
-    rampMesh.position.y = 0.02;
-    rampMesh.castShadow = true;
-    rampMesh.receiveShadow = true;
-    rampGroup.add(rampMesh);
-
-    // Central Octagonal Performer Platform Mat
-    const centerMatGeo = new THREE.CylinderGeometry(2.6, 2.75, 0.08, 8);
-    const centerMatMat = new THREE.MeshStandardMaterial({
-      map: rampTex,
-      roughness: 0.45,
-      metalness: 0.2,
-    });
-    const centerPad = new THREE.Mesh(centerMatGeo, centerMatMat);
-    centerPad.position.set(0, 1.66, -8.2);
-    centerPad.receiveShadow = true;
-    rampGroup.add(centerPad);
-
-    // Glowing Golden Perimeter Ring on Central Ramp
-    const ringGeo = new THREE.TorusGeometry(2.68, 0.06, 10, 32);
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 1.4,
-      roughness: 0.2,
-      metalness: 0.85,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.rotation.x = Math.PI / 2;
-    ring.position.set(0, 1.71, -8.2);
-    rampGroup.add(ring);
-
-    // Ramp Floor Label ("RAMP · LEAD VOCALIST")
-    const rampLabelTex = createSectionLabelTexture('RAMP', 'LEAD PERFORMER', maxAniso, true);
-    const rampLabel = new THREE.Mesh(
-      new THREE.PlaneGeometry(4.2, 1.4),
-      new THREE.MeshBasicMaterial({ map: rampLabelTex, transparent: true, depthWrite: false }),
-    );
-    rampLabel.rotation.x = -Math.PI / 2;
-    rampLabel.position.set(0, 1.68, -2.5);
-    rampGroup.add(rampLabel);
-
-    // Composite 3D Lead Singer / Bhajan Vocalist standing on the Main Ramp
-    this.singerGroup = new THREE.Group();
-    this.singerGroup.position.set(...MAIN_RAMP_SINGER_POS);
-
-    // Contact shadow beneath singer
-    const shadowTex = createContactShadowTexture();
-    const contactShadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.6, 1.6),
-      new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false }),
-    );
-    contactShadow.rotation.x = -Math.PI / 2;
-    contactShadow.position.y = 0.06;
-    this.singerGroup.add(contactShadow);
-
-    // Kurta/Dhoti lower drape
-    const dhotiGeo = new THREE.CylinderGeometry(0.24, 0.34, 0.92, 16);
-    const creamClothMat = new THREE.MeshStandardMaterial({
-      color: 0xf5e8d0,
-      roughness: 0.78,
-      metalness: 0.05,
-    });
-    const dhoti = new THREE.Mesh(dhotiGeo, creamClothMat);
-    dhoti.position.y = 0.48;
-    dhoti.castShadow = true;
-    this.singerGroup.add(dhoti);
-
-    // Royal Crimson & Gold Bandi Jacket Torso
-    const torsoGeo = new THREE.CylinderGeometry(0.23, 0.25, 0.66, 16);
-    const crimsonJacketMat = new THREE.MeshStandardMaterial({
-      color: 0x9b0e11,
-      roughness: 0.55,
-      metalness: 0.12,
-    });
-    const torso = new THREE.Mesh(torsoGeo, crimsonJacketMat);
-    torso.position.y = 1.24;
-    torso.castShadow = true;
-    this.singerGroup.add(torso);
-
-    // Saffron Silk Shawl Draped Over Shoulder
-    const shawlCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-0.26, 0.95, 0.16),
-      new THREE.Vector3(-0.24, 1.52, 0.14),
-      new THREE.Vector3(0.08, 1.54, -0.18),
-      new THREE.Vector3(0.26, 1.15, -0.2),
-    ]);
-    const shawlGeo = new THREE.TubeGeometry(shawlCurve, 20, 0.075, 8, false);
-    const saffronMat = new THREE.MeshStandardMaterial({
-      color: 0xfbbf24,
-      emissive: 0xb45309,
-      emissiveIntensity: 0.25,
-      roughness: 0.45,
-    });
-    const shawl = new THREE.Mesh(shawlGeo, saffronMat);
-    this.singerGroup.add(shawl);
-
-    // Head + Tilak Accent
-    const headGeo = new THREE.SphereGeometry(0.17, 18, 18);
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: 0xc68b59,
-      roughness: 0.62,
-    });
-    const head = new THREE.Mesh(headGeo, skinMat);
-    head.position.y = 1.74;
-    head.castShadow = true;
-    this.singerGroup.add(head);
-
-    const hairGeo = new THREE.SphereGeometry(0.176, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55);
-    const hairMat = new THREE.MeshStandardMaterial({ color: 0x1a1414, roughness: 0.8 });
-    const hair = new THREE.Mesh(hairGeo, hairMat);
-    hair.position.y = 1.76;
-    hair.rotation.x = -0.25;
-    this.singerGroup.add(hair);
-
-    // Raised Singing Right Arm (Animated gently in loop)
-    this.singerRightArm = new THREE.Group();
-    this.singerRightArm.position.set(0.25, 1.48, 0.05);
-    const armGeo = new THREE.CylinderGeometry(0.055, 0.048, 0.52, 10);
-    const armMesh = new THREE.Mesh(armGeo, creamClothMat);
-    armMesh.position.set(0.08, 0.14, 0.18);
-    armMesh.rotation.set(0.95, 0, -0.35);
-    this.singerRightArm.add(armMesh);
-    this.singerGroup.add(this.singerRightArm);
-
-    // Brass Microphone Stand in Front of Singer
-    const micStandMat = new THREE.MeshStandardMaterial({
-      color: 0xeab308,
-      metalness: 0.9,
-      roughness: 0.2,
-    });
-    const micBase = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.05, 16), micStandMat);
-    micBase.position.set(0, 0.05, 0.55);
-    const micPole = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.025, 1.42, 10), micStandMat);
-    micPole.position.set(0, 0.76, 0.55);
-    const micHead = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 12), micStandMat);
-    micHead.position.set(0, 1.49, 0.48);
-    this.singerGroup.add(micBase, micPole, micHead);
-
-    rampGroup.add(this.singerGroup);
-
-    // Translucent Golden Spotlight Cone over Singer
-    const beamGeo = new THREE.CylinderGeometry(0.4, 3.1, 13.5, 24, 1, true);
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: 0xffd166,
+    const glow = createGlowTexture();
+    this.disposables.push(glow);
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(phonePositions, 3));
+    const pm = new THREE.PointsMaterial({
+      map: glow,
+      color: '#eaf4ff',
+      size: 0.55,
       transparent: true,
-      opacity: 0.075,
-      side: THREE.DoubleSide,
+      opacity: 0,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      toneMapped: false,
     });
-    this.spotBeamMesh = new THREE.Mesh(beamGeo, beamMat);
-    this.spotBeamMesh.position.set(0, 8.4, -8.2);
-    rampGroup.add(this.spotBeamMesh);
-
-    this.scene.add(rampGroup);
-    this.disposables.push(
-      rampGeo,
-      rampTex,
-      rampMat,
-      centerMatGeo,
-      centerMatMat,
-      ringGeo,
-      ringMat,
-      rampLabelTex,
-      shadowTex,
-      dhotiGeo,
-      creamClothMat,
-      torsoGeo,
-      crimsonJacketMat,
-      shawlGeo,
-      saffronMat,
-      headGeo,
-      skinMat,
-      hairGeo,
-      hairMat,
-      armGeo,
-      micStandMat,
-      beamGeo,
-      beamMat,
-    );
+    this.phoneLights = new THREE.Points(pg, pm);
+    this.disposables.push(pg, pm);
+    this.scene.add(this.phoneLights);
   }
 
-  private buildArenaSections() {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-
-    const glassMat = new THREE.MeshPhysicalMaterial({
-      color: 0x9df4ee,
-      metalness: 0.05,
-      roughness: 0.12,
-      transparent: true,
-      opacity: this.isSoftwareGl ? 0.35 : 0.28,
-      transmission: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const brassRailMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      metalness: 0.88,
-      roughness: 0.22,
-    });
-    const supportPillarMat = new THREE.MeshStandardMaterial({
-      color: 0x261a1c,
-      metalness: 0.65,
-      roughness: 0.4,
-    });
-    this.disposables.push(glassMat, brassRailMat, supportPillarMat);
-
-    VENUE_SECTIONS.forEach((sec) => {
-      const shape = new THREE.Shape();
-      sec.polygon.forEach((pt, idx) => {
-        if (idx === 0) shape.moveTo(pt.x, -pt.z);
-        else shape.lineTo(pt.x, -pt.z);
-      });
-      shape.closePath();
-
-      const extrudeDepth = Math.max(0.12, sec.deckHeight);
-      const geo = new THREE.ExtrudeGeometry(shape, {
-        depth: extrudeDepth,
-        bevelEnabled: true,
-        bevelThickness: 0.05,
-        bevelSize: 0.06,
-        bevelSegments: 2,
-      });
-
-      const mat = new THREE.MeshStandardMaterial({
-        color: new THREE.Color(sec.color),
-        roughness: sec.elevated ? 0.35 : 0.62,
-        metalness: sec.elevated ? 0.18 : 0.08,
-      });
-
-      const mesh = new THREE.Mesh(geo, mat);
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.y = 0.01;
-      mesh.receiveShadow = true;
-      mesh.castShadow = sec.elevated;
-      mesh.userData = { sectionId: sec.id };
-      this.scene.add(mesh);
-      this.sectionFloorMeshes.push(mesh);
-      this.disposables.push(geo, mat);
-
-      // Add stepped risers visually for Platinum / Gold / Silver
-      if (sec.id === 'platinum' || sec.id === 'gold' || sec.id === 'silver') {
-        const minZ = Math.min(...sec.polygon.map((p) => p.z));
-        const maxZ = Math.max(...sec.polygon.map((p) => p.z));
-        const rows = sec.id === 'silver' ? 4 : 3;
-        const stepH = sec.id === 'silver' ? 0.22 : sec.id === 'gold' ? 0.18 : 0.14;
-        const rowDepth = (maxZ - minZ) / rows;
-
-        for (let r = 1; r < rows; r++) {
-          const riserGeo = new THREE.BoxGeometry(36.8, stepH * r, maxZ - (minZ + r * rowDepth));
-          const riserMat = new THREE.MeshStandardMaterial({
-            color: new THREE.Color(sec.color).multiplyScalar(0.94),
-            roughness: 0.6,
-          });
-          const riser = new THREE.Mesh(riserGeo, riserMat);
-          const zStart = minZ + r * rowDepth;
-          riser.position.set(0, sec.deckHeight + (stepH * r) / 2, (zStart + maxZ) / 2);
-          riser.receiveShadow = true;
-          this.scene.add(riser);
-          this.disposables.push(riserGeo, riserMat);
-        }
-      }
-
-      // Elevated VIP Lounge Glass & Brass Balustrades + Pillars
-      if (sec.elevated) {
-        const minX = Math.min(...sec.polygon.map((p) => p.x));
-        const maxX = Math.max(...sec.polygon.map((p) => p.x));
-        const minZ = Math.min(...sec.polygon.map((p) => p.z));
-        const maxZ = Math.max(...sec.polygon.map((p) => p.z));
-        const innerX = sec.id === 'lounge-left' ? maxX - 0.12 : minX + 0.12;
-        const depthZ = maxZ - minZ;
-        const centerZ = (minZ + maxZ) / 2;
-
-        // Glass safety balustrade facing the ramp
-        const glassGeo = new THREE.PlaneGeometry(depthZ - 0.2, 0.95);
-        const glass = new THREE.Mesh(glassGeo, glassMat);
-        glass.rotation.y = Math.PI / 2;
-        glass.position.set(innerX, sec.deckHeight + 0.55, centerZ);
-        this.scene.add(glass);
-
-        // Top brass handrail
-        const railGeo = new THREE.BoxGeometry(0.1, 0.08, depthZ);
-        const rail = new THREE.Mesh(railGeo, brassRailMat);
-        rail.position.set(innerX, sec.deckHeight + 1.04, centerZ);
-        this.scene.add(rail);
-
-        // Front & back end rails
-        const endRailGeo = new THREE.BoxGeometry(maxX - minX, 0.08, 0.1);
-        const frontRail = new THREE.Mesh(endRailGeo, brassRailMat);
-        frontRail.position.set((minX + maxX) / 2, sec.deckHeight + 1.04, minZ + 0.12);
-        const backRail = new THREE.Mesh(endRailGeo, brassRailMat);
-        backRail.position.set((minX + maxX) / 2, sec.deckHeight + 1.04, maxZ - 0.12);
-        this.scene.add(frontRail, backRail);
-
-        this.disposables.push(glassGeo, railGeo, endRailGeo);
-      }
-
-      // Section Floor Decal Label
-      const labelPos = this.getSectionLabelPosition(sec);
-      const labelTex = createSectionLabelTexture(
-        sec.name,
-        sec.elevated ? 'ELEVATED VIP · ₹' + sec.price : '₹' + sec.price,
-        maxAniso,
-        false,
-      );
-      const labelGeo = new THREE.PlaneGeometry(
-        sec.id === 'platinum' || sec.id === 'gold' || sec.id === 'silver' ? 9.5 : 5.6,
-        sec.id === 'platinum' || sec.id === 'gold' || sec.id === 'silver' ? 2.8 : 1.75,
-      );
-      const labelMat = new THREE.MeshBasicMaterial({
-        map: labelTex,
-        transparent: true,
-        depthWrite: false,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
-      const labelMesh = new THREE.Mesh(labelGeo, labelMat);
-      labelMesh.rotation.x = -Math.PI / 2;
-      labelMesh.position.set(labelPos.x, labelPos.y, labelPos.z);
-      this.scene.add(labelMesh);
-      this.disposables.push(labelTex, labelGeo, labelMat);
-    });
-  }
-
-  private getSectionLabelPosition(sec: VenueSection): { x: number; y: number; z: number } {
-    switch (sec.id) {
-      case 'fan-pit-left':
-        return { x: -7.2, y: sec.deckHeight + 0.08, z: -12.4 };
-      case 'fan-pit-right':
-        return { x: 7.2, y: sec.deckHeight + 0.08, z: -12.4 };
-      case 'lounge-left':
-        return { x: -15.2, y: sec.deckHeight + 0.08, z: -8.5 };
-      case 'lounge-right':
-        return { x: 15.2, y: sec.deckHeight + 0.08, z: -8.5 };
-      case 'diamond-left':
-        return { x: -10.5, y: sec.deckHeight + 0.08, z: -1.4 };
-      case 'diamond-right':
-        return { x: 10.5, y: sec.deckHeight + 0.08, z: -1.4 };
-      case 'platinum':
-        return { x: 0, y: sec.deckHeight + 0.45, z: 6.6 };
-      case 'gold':
-        return { x: 0, y: sec.deckHeight + 0.55, z: 13.4 };
-      case 'silver':
-        return { x: 0, y: sec.deckHeight + 0.9, z: 21.4 };
+  private updateCrowd(t: number, beat: number, night: number) {
+    const groove = 0.4 + beat * 0.6;
+    for (let i = 0; i < this.crowdBase.length; i++) {
+      const c = this.crowdBase[i];
+      const bob = Math.abs(Math.sin(t * Math.PI * 1.6 + c.phase)) * 0.025 * c.energy * groove;
+      const sway = Math.sin(t * 0.8 + c.phase) * 0.08 * c.energy;
+      _euler.set(0, c.yaw + sway * 0.6, sway * 0.4);
+      _quat.setFromEuler(_euler);
+      _mat4.compose(_v1.set(c.pos.x, c.pos.y + bob, c.pos.z), _quat, _v2.setScalar(c.scale));
+      this.crowdBody.setMatrixAt(i, _mat4);
+      // heads nod a touch more than bodies
+      _euler.set(Math.sin(t * Math.PI * 1.6 + c.phase) * 0.05 * groove * c.energy, c.yaw + sway * 0.9, sway * 0.4);
+      _quat.setFromEuler(_euler);
+      _mat4.compose(_v1, _quat, _v2);
+      this.crowdHeads[c.head].setMatrixAt(c.headIdx, _mat4);
     }
-  }
+    this.crowdBody.instanceMatrix.needsUpdate = true;
+    this.crowdHeads.forEach((m) => (m.instanceMatrix.needsUpdate = true));
 
-  private buildInteractiveSeats() {
-    const standardSeats: SeatData[] = [];
-    const loungeSeats: SeatData[] = [];
-
-    this.seats.forEach((s) => {
-      if (s.sectionId === 'lounge-left' || s.sectionId === 'lounge-right') {
-        loungeSeats.push(s);
-      } else {
-        standardSeats.push(s);
+    if (this.phoneLights) {
+      const mat = this.phoneLights.material as THREE.PointsMaterial;
+      mat.opacity = Math.max(0, night - 0.45) * 1.8;
+      if (mat.opacity > 0) {
+        const arr = this.phoneLights.geometry.attributes.position as THREE.BufferAttribute;
+        this.phoneIdx.forEach((ci, k) => {
+          const c = this.crowdBase[ci];
+          const wave = Math.sin(t * 1.4 + c.phase);
+          arr.setXYZ(k, c.pos.x + Math.cos(c.yaw) * wave * 0.35, c.pos.y + 1.05 + Math.abs(wave) * 0.12, c.pos.z - Math.sin(c.yaw) * wave * 0.35);
+        });
+        arr.needsUpdate = true;
       }
-    });
-
-    this.seatLookupByInstance = standardSeats;
-    this.loungeLookupByInstance = loungeSeats;
-
-    // Standard Pod / Seat Geometry (beveled standing/seat marker)
-    const seatGeo = new THREE.CylinderGeometry(0.46, 0.52, 0.24, 14);
-    const seatMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.38,
-      metalness: 0.22,
-    });
-    this.seatInstancedMesh = new THREE.InstancedMesh(seatGeo, seatMat, standardSeats.length);
-    this.seatInstancedMesh.castShadow = !this.isSoftwareGl;
-    this.seatInstancedMesh.receiveShadow = true;
-
-    standardSeats.forEach((seat, idx) => {
-      _v1.set(seat.position[0], seat.position[1] + 0.16, seat.position[2]);
-      _mat4.compose(_v1, _quat, _scale);
-      this.seatInstancedMesh.setMatrixAt(idx, _mat4);
-    });
-    this.seatInstancedMesh.instanceMatrix.needsUpdate = true;
-    this.seatInstancedMesh.computeBoundingSphere();
-    this.scene.add(this.seatInstancedMesh);
-
-    // Lounge VIP Plush Pod Geometry
-    const loungeGeo = new THREE.CylinderGeometry(0.56, 0.58, 0.42, 16);
-    const loungeMat = new THREE.MeshPhysicalMaterial({
-      color: 0xffffff,
-      roughness: 0.28,
-      metalness: 0.25,
-      clearcoat: 0.4,
-    });
-    this.loungeChairInstancedMesh = new THREE.InstancedMesh(
-      loungeGeo,
-      loungeMat,
-      loungeSeats.length,
-    );
-    this.loungeChairInstancedMesh.castShadow = !this.isSoftwareGl;
-
-    loungeSeats.forEach((seat, idx) => {
-      _v1.set(seat.position[0], seat.position[1] + 0.24, seat.position[2]);
-      _mat4.compose(_v1, _quat, _scale);
-      this.loungeChairInstancedMesh.setMatrixAt(idx, _mat4);
-    });
-    this.loungeChairInstancedMesh.instanceMatrix.needsUpdate = true;
-    this.loungeChairInstancedMesh.computeBoundingSphere();
-    this.scene.add(this.loungeChairInstancedMesh);
-
-    this.disposables.push(seatGeo, seatMat, loungeGeo, loungeMat);
-    this.refreshSeatColors();
+    }
   }
 
   private buildSelectionBeacon() {
     this.selectionBeacon = new THREE.Group();
     this.selectionBeacon.visible = false;
-
-    const ringGeo = new THREE.TorusGeometry(0.72, 0.075, 12, 32);
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0xffd166,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 2.0,
-      roughness: 0.2,
-    });
-    const ring = new THREE.Mesh(ringGeo, ringMat);
+    this.beaconMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', toneMapped: false });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.03, 10, 48), this.beaconMat);
     ring.rotation.x = Math.PI / 2;
-
-    const shaftGeo = new THREE.CylinderGeometry(0.08, 0.52, 4.2, 16, 1, true);
+    ring.position.y = 0.03;
     const shaftMat = new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
+      color: '#ffcf4d',
       transparent: true,
-      opacity: 0.2,
+      opacity: 0.22,
       side: THREE.DoubleSide,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
+      toneMapped: false,
     });
-    const shaft = new THREE.Mesh(shaftGeo, shaftMat);
-    shaft.position.y = 2.15;
-
-    this.selectionBeacon.add(ring, shaft);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, 5, 32, 1, true), shaftMat);
+    shaft.position.y = 2.5;
+    const pinMat = new THREE.MeshStandardMaterial({ color: '#ffd23f', emissive: '#ff9f1c', emissiveIntensity: 1.2, roughness: 0.3 });
+    const pin = new THREE.Mesh(new THREE.ConeGeometry(0.18, 0.4, 20), pinMat);
+    pin.rotation.x = Math.PI;
+    pin.position.y = 1.9;
+    pin.name = 'pin';
+    this.selectionBeacon.add(ring, shaft, pin);
     this.scene.add(this.selectionBeacon);
-    this.disposables.push(ringGeo, ringMat, shaftGeo, shaftMat);
+    this.disposables.push(ring.geometry, shaft.geometry, pin.geometry, this.beaconMat, shaftMat, pinMat);
   }
 
   private updateSightlineArc(seat: SeatData | null) {
     if (this.sightlineArcMesh) {
       this.scene.remove(this.sightlineArcMesh);
       this.sightlineArcMesh.geometry.dispose();
-      (this.sightlineArcMesh.material as THREE.Material).dispose();
+      this.sightlineMat?.dispose();
       this.sightlineArcMesh = null;
+      this.sightlineMat = null;
     }
-
     if (!seat || this.currentMode === 'seat') return;
-
-    const start = new THREE.Vector3(seat.eyePosition[0], seat.eyePosition[1] + 0.1, seat.eyePosition[2]);
+    const start = new THREE.Vector3(seat.eyePosition[0], seat.eyePosition[1] + 0.2, seat.eyePosition[2]);
     const end = new THREE.Vector3(...MAIN_RAMP_LOOK_TARGET);
     const mid = start.clone().lerp(end, 0.5);
-    mid.y += 1.4;
-
+    mid.y += 2.2;
     const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
-    const tubeGeo = new THREE.TubeGeometry(curve, 32, 0.055, 8, false);
-    const tubeMat = new THREE.MeshBasicMaterial({
-      color: 0xfbbf24,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
-    this.sightlineArcMesh = new THREE.Mesh(tubeGeo, tubeMat);
+    const tubeGeo = new THREE.TubeGeometry(curve, 48, 0.045, 8, false);
+    this.sightlineMat = new THREE.MeshBasicMaterial({ color: '#ffd23f', transparent: true, opacity: 0.8, depthWrite: false, toneMapped: false });
+    this.sightlineArcMesh = new THREE.Mesh(tubeGeo, this.sightlineMat);
     this.scene.add(this.sightlineArcMesh);
   }
 
-  public syncSeatStates(
-    previewSeatId: string | null,
-    cartSeatIds: Set<string>,
-    bookedSeatIds: Set<string>,
-  ) {
-    this.previewSeatId = previewSeatId;
-    this.cartSeatIds = cartSeatIds;
-    this.bookedSeatIds = bookedSeatIds;
-    this.refreshSeatColors();
-
-    const previewSeat = previewSeatId
-      ? this.seats[this.seatIndexMap.get(previewSeatId) ?? -1] ?? null
-      : null;
-
-    if (previewSeat) {
-      this.selectionBeacon.visible = true;
-      this.selectionBeacon.position.set(
-        previewSeat.position[0],
-        previewSeat.position[1] + 0.35,
-        previewSeat.position[2],
-      );
-    } else {
-      this.selectionBeacon.visible = false;
-    }
-
-    this.updateSightlineArc(previewSeat);
-  }
+  /* ================================================================ */
+  /* Seat colours                                                     */
+  /* ================================================================ */
 
   private getSeatVisualColor(seat: SeatData): THREE.Color {
-    const isBooked = seat.isReserved || this.bookedSeatIds.has(seat.id);
-    if (seat.id === this.previewSeatId) {
-      return _color.setHex(0xffc107); // Saffron Gold highlight
-    }
-    if (this.cartSeatIds.has(seat.id)) {
-      return _color.setHex(0x10b981); // Selected in Cart (Emerald)
-    }
-    if (seat.id === this.hoveredSeatId && !isBooked) {
-      return _color.setHex(0xffffff); // Crisp hover flash
-    }
-    if (isBooked) {
-      return _color.setHex(0x373032); // Muted reserved charcoal
-    }
     const sec = SECTION_MAP[seat.sectionId];
-    return _color.set(sec.color).multiplyScalar(0.84);
+    if (seat.id === this.previewSeatId) return _color.set('#ffd23f');
+    if (this.cartSeatIds.has(seat.id)) return _color.set('#25e6a5');
+    if (this.bookedSeatIds.has(seat.id)) return _color.set('#d6b8ff');
+    if (seat.isReserved) return _color.set(sec.accentHex).multiplyScalar(0.45);
+    _color.set(sec.accentHex);
+    if (seat.id === this.hoveredSeatId) return _color.lerp(new THREE.Color('#ffffff'), 0.45);
+    return _color.multiplyScalar(0.9);
+  }
+
+  private paintSeat(seat: SeatData) {
+    const ref = this.seatInstance.get(seat.id);
+    if (!ref) return;
+    ref.batch.fabric.setColorAt(ref.index, this.getSeatVisualColor(seat));
+    if (ref.batch.fabric.instanceColor) ref.batch.fabric.instanceColor.needsUpdate = true;
   }
 
   private refreshSeatColors() {
-    this.seatLookupByInstance.forEach((seat, idx) => {
-      this.seatInstancedMesh.setColorAt(idx, this.getSeatVisualColor(seat));
+    this.batches.forEach((b) => {
+      b.seats.forEach((seat, i) => b.fabric.setColorAt(i, this.getSeatVisualColor(seat)));
+      if (b.fabric.instanceColor) b.fabric.instanceColor.needsUpdate = true;
     });
-    if (this.seatInstancedMesh.instanceColor) {
-      this.seatInstancedMesh.instanceColor.needsUpdate = true;
+  }
+
+  /* ================================================================ */
+  /* Camera                                                           */
+  /* ================================================================ */
+
+  private applyControlLimits(mode: CameraMode | 'flight') {
+    const c = this.controls;
+    if (mode === 'seat') {
+      c.minDistance = 0.12;
+      c.maxDistance = 0.12;
+      c.enablePan = false;
+      c.enableZoom = false;
+      c.rotateSpeed = -0.32;
+      c.minPolarAngle = Math.PI * 0.12;
+      c.maxPolarAngle = Math.PI * 0.88;
+    } else if (mode === 'flight') {
+      c.minDistance = 0;
+      c.maxDistance = Infinity;
+      c.minPolarAngle = 0;
+      c.maxPolarAngle = Math.PI;
+    } else {
+      c.minDistance = 1.5;
+      c.maxDistance = 120;
+      c.enablePan = true;
+      c.enableZoom = true;
+      c.rotateSpeed = 0.55;
+      c.panSpeed = 0.7;
+      c.minPolarAngle = 0.05;
+      c.maxPolarAngle = Math.PI * 0.49;
     }
-
-    this.loungeLookupByInstance.forEach((seat, idx) => {
-      this.loungeChairInstancedMesh.setColorAt(idx, this.getSeatVisualColor(seat));
-    });
-    if (this.loungeChairInstancedMesh.instanceColor) {
-      this.loungeChairInstancedMesh.instanceColor.needsUpdate = true;
-    }
   }
 
-  public flyToFullArena() {
-    this.currentMode = 'arena';
-    this.startCameraShuttle(
-      new THREE.Vector3(...FULL_ARENA_CAMERA.position),
-      new THREE.Vector3(...FULL_ARENA_CAMERA.target),
-      1.25,
-      4.5,
-    );
-    const previewSeat = this.previewSeatId
-      ? this.seats[this.seatIndexMap.get(this.previewSeatId) ?? -1] ?? null
-      : null;
-    this.updateSightlineArc(previewSeat);
-  }
+  private flyTo(endPos: THREE.Vector3, endTarget: THREE.Vector3, duration: number, arcLift: number, mode: CameraMode, intro = false) {
+    this.currentMode = mode;
+    if (this.selectionBeacon) this.selectionBeacon.visible = mode !== 'seat' && !!this.previewSeatId;
+    this.controls.autoRotate = false;
+    this.lastInteraction = performance.now();
+    if (mode !== 'section') this.highlightSection(null);
 
-  public flyToRampSinger() {
-    this.currentMode = 'ramp';
-    this.startCameraShuttle(
-      new THREE.Vector3(...RAMP_SINGER_CAMERA.position),
-      new THREE.Vector3(...RAMP_SINGER_CAMERA.target),
-      1.15,
-      2.0,
-    );
-  }
-
-  public flyToSection(sectionId: SectionId) {
-    this.currentMode = 'section';
-    const sec = SECTION_MAP[sectionId];
-    this.startCameraShuttle(
-      new THREE.Vector3(...sec.sectionCameraPos),
-      new THREE.Vector3(...MAIN_RAMP_LOOK_TARGET),
-      1.2,
-      3.0,
-    );
-  }
-
-  public flyToSeat(seat: SeatData) {
-    this.currentMode = 'seat';
-    const endPos = new THREE.Vector3(...seat.eyePosition);
-    const endTarget = new THREE.Vector3(...seat.lookTarget);
-
-    const dist = this.camera.position.distanceTo(endPos);
-    const arcLift = Math.min(7.5, Math.max(1.4, dist * 0.22));
-    const duration = Math.min(1.55, Math.max(0.85, dist * 0.032));
-
-    this.startCameraShuttle(endPos, endTarget, duration, arcLift);
-    this.updateSightlineArc(null);
-  }
-
-  private startCameraShuttle(
-    endPos: THREE.Vector3,
-    endTarget: THREE.Vector3,
-    duration: number,
-    arcLift: number,
-  ) {
     if (this.prefersReducedMotion) {
       this.flight.active = false;
+      this.applyControlLimits('flight');
       this.camera.position.copy(endPos);
       this.controls.target.copy(endTarget);
-      this.controls.update();
+      this.finishFlight(mode);
       return;
     }
 
-    this.flight.active = true;
-    this.flight.elapsed = 0;
-    this.flight.duration = duration;
-    this.flight.startPos.copy(this.camera.position);
-    this.flight.endPos.copy(endPos);
-
-    // Compute smooth parabolic shuttle midpoint
-    this.flight.controlPos
-      .copy(this.flight.startPos)
-      .lerp(this.flight.endPos, 0.5);
-    this.flight.controlPos.y =
-      Math.max(this.flight.startPos.y, this.flight.endPos.y) + arcLift;
-
-    this.flight.startTarget.copy(this.controls.target);
-    this.flight.endTarget.copy(endTarget);
-
+    this.applyControlLimits('flight');
+    const f = this.flight;
+    f.active = true;
+    f.elapsed = 0;
+    f.duration = duration;
+    f.mode = mode;
+    f.startPos.copy(this.camera.position);
+    f.endPos.copy(endPos);
+    f.controlPos.copy(f.startPos).lerp(f.endPos, 0.5);
+    f.controlPos.y = Math.max(f.startPos.y, f.endPos.y) + arcLift;
+    f.startTarget.copy(this.controls.target);
+    f.endTarget.copy(endTarget);
+    (f as CameraFlight & { intro?: boolean }).intro = intro;
     this.callbacks.onCameraFlightStateChange?.(true);
   }
+
+  private finishFlight(mode: CameraMode) {
+    if (mode === 'seat') {
+      // turn the orbit into a "look around from your seat" control
+      _v1.copy(this.controls.target).sub(this.camera.position).normalize();
+      this.controls.target.copy(this.camera.position).addScaledVector(_v1, 0.12);
+    }
+    this.applyControlLimits(mode);
+    this.controls.update();
+  }
+
+  private handleControlsStart = () => {
+    this.lastInteraction = performance.now();
+    this.controls.autoRotate = false;
+    if (this.flight.active) {
+      this.flight.active = false;
+      this.finishFlight(this.flight.mode);
+      this.callbacks.onCameraFlightStateChange?.(false);
+    }
+  };
+
+  /* ================================================================ */
+  /* Events                                                           */
+  /* ================================================================ */
 
   private bindEvents() {
     const dom = this.renderer.domElement;
     dom.addEventListener('pointermove', this.onPointerMove);
     dom.addEventListener('pointerdown', this.onPointerDown);
     dom.addEventListener('pointerup', this.onPointerUp);
+    dom.addEventListener('pointerleave', this.onPointerLeave);
     dom.addEventListener('webglcontextlost', this.onContextLost);
     window.addEventListener('resize', this.onResize);
   }
@@ -1242,86 +700,66 @@ export class ArenaSceneManager {
     this.pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  private pickSeat(): SeatData | null {
+    this.raycaster.setFromCamera(this.pointer, this.camera);
+    const hits = this.raycaster.intersectObjects(this.fabricMeshes, false);
+    if (hits.length && hits[0].instanceId !== undefined) {
+      const batch = hits[0].object.userData.batch as ChairBatch;
+      return batch.seats[hits[0].instanceId] ?? null;
+    }
+    return null;
+  }
+
   private onPointerDown = (event: PointerEvent) => {
     this.pointerDownPos = { x: event.clientX, y: event.clientY };
+    this.lastInteraction = performance.now();
   };
 
   private onPointerUp = (event: PointerEvent) => {
     const dx = event.clientX - this.pointerDownPos.x;
     const dy = event.clientY - this.pointerDownPos.y;
-    if (dx * dx + dy * dy > 36) return; // Dragged camera, not a click
-
+    if (dx * dx + dy * dy > 36) return;
     this.updatePointerNDC(event);
-    this.raycaster.setFromCamera(this.pointer, this.camera);
-
-    const seatHits = this.raycaster.intersectObjects(
-      [this.loungeChairInstancedMesh, this.seatInstancedMesh],
-      false,
-    );
-
-    if (seatHits.length > 0) {
-      const hit = seatHits[0];
-      const idx = hit.instanceId;
-      if (idx !== undefined) {
-        const seat =
-          hit.object === this.loungeChairInstancedMesh
-            ? this.loungeLookupByInstance[idx]
-            : this.seatLookupByInstance[idx];
-        if (seat) {
-          this.callbacks.onSeatClick(seat);
-          return;
-        }
-      }
+    const seat = this.pickSeat();
+    if (seat) {
+      this.callbacks.onSeatClick(seat);
+      return;
     }
-
-    // Fallback: click a section floor to glide to that section
-    const floorHits = this.raycaster.intersectObjects(this.sectionFloorMeshes, false);
-    if (floorHits.length > 0) {
+    const floorHits = this.raycaster.intersectObjects(this.env.sectionFloors, false);
+    if (floorHits.length) {
       const sectionId = floorHits[0].object.userData.sectionId as SectionId | undefined;
-      if (sectionId) {
-        this.callbacks.onSectionClick(sectionId);
-      }
+      if (sectionId) this.callbacks.onSectionClick(sectionId);
     }
   };
 
   private onPointerMove = (event: PointerEvent) => {
+    if (event.pointerType === 'touch') return;
     const now = performance.now();
-    if (now - this.lastHoverRaycast < 45) return;
+    if (now - this.lastHoverRaycast < 40) return;
     this.lastHoverRaycast = now;
-
     this.updatePointerNDC(event);
-    this.raycaster.setFromCamera(this.pointer, this.camera);
-
-    const seatHits = this.raycaster.intersectObjects(
-      [this.loungeChairInstancedMesh, this.seatInstancedMesh],
-      false,
-    );
-
-    let nextHover: SeatData | null = null;
-    if (seatHits.length > 0 && seatHits[0].instanceId !== undefined) {
-      const hit = seatHits[0];
-      nextHover =
-        hit.object === this.loungeChairInstancedMesh
-          ? this.loungeLookupByInstance[hit.instanceId!]
-          : this.seatLookupByInstance[hit.instanceId!];
-    }
-
-    const nextId = nextHover?.id ?? null;
+    const next = this.pickSeat();
+    const nextId = next?.id ?? null;
     if (nextId !== this.hoveredSeatId) {
+      const prev = this.hoveredSeatId ? this.seatById.get(this.hoveredSeatId) : null;
       this.hoveredSeatId = nextId;
-      this.refreshSeatColors();
+      if (prev) this.paintSeat(prev);
+      if (next) this.paintSeat(next);
     }
-
-    this.renderer.domElement.style.cursor = nextHover ? 'pointer' : 'grab';
-    this.callbacks.onSeatHover(
-      nextHover,
-      nextHover ? { x: event.clientX, y: event.clientY } : undefined,
-    );
+    this.renderer.domElement.style.cursor = next ? 'pointer' : 'grab';
+    this.callbacks.onSeatHover(next, next ? { x: event.clientX, y: event.clientY } : undefined);
   };
 
-  private onContextLost = (e: Event) => {
-    e.preventDefault();
+  private onPointerLeave = () => {
+    if (this.hoveredSeatId) {
+      const prev = this.seatById.get(this.hoveredSeatId);
+      this.hoveredSeatId = null;
+      if (prev) this.paintSeat(prev);
+    }
+    this.callbacks.onSeatHover(null);
   };
+
+  private onContextLost = (e: Event) => e.preventDefault();
 
   private onResize = () => {
     if (this.disposed) return;
@@ -1330,7 +768,69 @@ export class ArenaSceneManager {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.composer?.setSize(width, height);
+    this.gtao?.setSize(width, height);
   };
+
+  /* ================================================================ */
+  /* Frame loop                                                       */
+  /* ================================================================ */
+
+  private applyAtmosphere(t: number) {
+    const a = sampleAtmosphere(this.hour, this.atm);
+    const u = this.sky.material.uniforms;
+    u.uTop.value.copy(a.skyTop);
+    u.uHorizon.value.copy(a.skyHorizon);
+    u.uSunColor.value.copy(a.sunColor);
+    u.uNight.value = a.night;
+    u.uTime.value = t;
+    const elev = THREE.MathUtils.degToRad(a.sunElevation);
+    const az = THREE.MathUtils.degToRad(151); // sun sets behind the stage, to the west
+    const sunDir = _v1.set(Math.cos(elev) * Math.cos(az), Math.sin(elev), Math.cos(elev) * Math.sin(az) * -1).normalize();
+    u.uSunDir.value.copy(sunDir);
+
+    // key light follows sun, then hands over to the moon
+    const moonDir = _v2.copy(u.uMoonDir.value as THREE.Vector3);
+    const k = THREE.MathUtils.smoothstep(a.night, 0.45, 0.75);
+    const lightDir = sunDir.clone().lerp(moonDir, k).normalize();
+    if (lightDir.y < 0.15) lightDir.y = 0.15;
+    this.keyLight.position.copy(lightDir.multiplyScalar(90));
+    this.keyLight.color.copy(a.sunColor);
+    this.keyLight.intensity = a.sunIntensity;
+
+    this.hemi.color.copy(a.hemiSky);
+    this.hemi.groundColor.copy(a.hemiGround);
+    this.hemi.intensity = a.hemiIntensity;
+    (this.scene.fog as THREE.Fog).color.copy(a.fog);
+    this.renderer.toneMappingExposure = a.exposure;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.75, 0.22, a.night);
+    if (Math.abs(this.hour - this.lastEnvHour) > 0.2) this.updateSkyEnvironment();
+    if (this.bloom) {
+      this.bloom.strength = THREE.MathUtils.lerp(0.18, 0.95, a.night);
+      this.bloom.threshold = THREE.MathUtils.lerp(0.92, 0.78, a.night);
+    }
+    return a;
+  }
+
+  /** Reflections & ambient lighting come from the real sky at the current show time */
+  private updateSkyEnvironment() {
+    this.lastEnvHour = this.hour;
+    if (!this.skyEnvScene.children.length) {
+      const dome = new THREE.Mesh(this.sky.geometry, this.sky.material);
+      this.skyEnvScene.add(dome);
+      const ground = new THREE.Mesh(new THREE.CircleGeometry(300, 32), new THREE.MeshBasicMaterial({ color: '#3d4a2a' }));
+      ground.rotation.x = -Math.PI / 2;
+      ground.position.y = -2;
+      this.skyEnvScene.add(ground);
+      this.disposables.push(ground.geometry, ground.material as THREE.Material);
+    }
+    const ground = this.skyEnvScene.children[1] as THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
+    ground.material.color.copy(this.atm.hemiGround).multiplyScalar(0.6);
+    const rt = this.pmrem.fromScene(this.skyEnvScene, 0, 0.1, 1000);
+    this.scene.environment = rt.texture;
+    this.skyEnv?.dispose();
+    this.skyEnv = rt;
+  }
 
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
@@ -1355,79 +855,102 @@ export class ArenaSceneManager {
 
   private tick = () => {
     if (this.disposed) return;
+    const now = performance.now();
+    const delta = Math.min((now - this.lastFrame) / 1000, 0.1);
+    this.lastFrame = now;
+    this.elapsed += delta;
+    const t = this.elapsed;
 
-    const delta = Math.min(this.clock.getDelta(), 0.1);
-    const elapsed = this.clock.getElapsedTime();
+    // Smooth time-of-day transition
+    if (Math.abs(this.hour - this.targetHour) > 0.001) {
+      this.hour += (this.targetHour - this.hour) * Math.min(1, delta * 1.8);
+    }
+    const a = this.applyAtmosphere(t);
 
-    // 1. Update Shuttle Camera Flight (Quadratic Bezier + Quintic Ease)
-    if (this.flight.active) {
-      this.flight.elapsed += delta;
-      const rawT = Math.min(1, this.flight.elapsed / this.flight.duration);
-      const t = easeInOutCubic(rawT);
-
-      // Evaluate Quadratic Bezier: B(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2
-      const inv = 1 - t;
-      _v1
-        .copy(this.flight.startPos)
-        .multiplyScalar(inv * inv)
-        .addScaledVector(this.flight.controlPos, 2 * inv * t)
-        .addScaledVector(this.flight.endPos, t * t);
-
+    // Camera flight
+    const f = this.flight as CameraFlight & { intro?: boolean };
+    if (f.active) {
+      f.elapsed += delta;
+      const rawT = Math.min(1, f.elapsed / f.duration);
+      const e = f.intro ? easeOutQuint(rawT) : easeInOutSine(rawT);
+      const inv = 1 - e;
+      _v1.copy(f.startPos).multiplyScalar(inv * inv).addScaledVector(f.controlPos, 2 * inv * e).addScaledVector(f.endPos, e * e);
       this.camera.position.copy(_v1);
-
-      _v2.lerpVectors(this.flight.startTarget, this.flight.endTarget, t);
-      this.controls.target.copy(_v2);
-
+      // target eases slightly ahead so the camera "looks into" the turn
+      const te = Math.min(1, e * 1.15);
+      this.controls.target.lerpVectors(f.startTarget, f.endTarget, te);
       if (rawT >= 1) {
-        this.flight.active = false;
+        f.active = false;
+        this.finishFlight(f.mode);
         this.callbacks.onCameraFlightStateChange?.(false);
       }
-    }
-
-    this.controls.update();
-
-    // 2. Subtle Live Stage & Singer Motion
-    if (this.singerGroup) {
-      this.singerGroup.rotation.y = Math.sin(elapsed * 0.9) * 0.08;
-      if (this.singerRightArm) {
-        this.singerRightArm.rotation.x = Math.sin(elapsed * 2.2) * 0.14;
+    } else if (this.currentMode === 'arena' && !this.prefersReducedMotion) {
+      // gentle idle orbit after a few seconds of no input
+      if (performance.now() - this.lastInteraction > 7000) {
+        this.controls.autoRotate = true;
+        this.controls.autoRotateSpeed = 0.35;
       }
     }
-    if (this.templeFlagMesh) {
-      this.templeFlagMesh.rotation.y = Math.sin(elapsed * 2.8) * 0.18;
-    }
-    if (this.selectionBeacon && this.selectionBeacon.visible) {
-      const pulse = 1 + Math.sin(elapsed * 3.5) * 0.08;
+    this.controls.update();
+
+    // Music
+    const audio: AudioFrame = this.audioProvider?.() ?? { level: 0, bass: 0, beat: 0, playing: false };
+    const beat = audio.playing ? audio.beat : 0;
+
+    this.stage.update(t, delta, audio, a.night);
+    this.nature.update(t, a.night);
+    this.env.update(t, delta, a.night, beat);
+    this.updateCrowd(t, audio.playing ? Math.max(audio.beat, audio.level) : 0.3, a.night);
+
+    // Beacon pulse
+    if (this.selectionBeacon.visible) {
+      const pulse = 1 + Math.sin(t * 3.2) * 0.08;
       this.selectionBeacon.scale.set(pulse, 1, pulse);
+      const pin = this.selectionBeacon.getObjectByName('pin');
+      if (pin) pin.position.y = 1.9 + Math.sin(t * 2.4) * 0.12;
+      this.beaconMat.color.setHSL(0.13, 1, 0.55 + Math.sin(t * 3.2) * 0.08);
+    }
+    if (this.sightlineMat) this.sightlineMat.opacity = 0.55 + Math.sin(t * 2.6) * 0.25;
+
+    // Selected section shimmer
+    if (this.highlightedSection) {
+      const mats = this.sectionMaterials.get(this.highlightedSection);
+      const accent = SECTION_MAP[this.highlightedSection].accentHex;
+      const k = (0.18 + Math.sin(t * 2.4) * 0.1) * (0.6 + a.night * 0.6);
+      mats?.forEach((m) => m.emissive.set(accent).multiplyScalar(k));
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.composer) this.composer.render(delta);
+    else this.renderer.render(this.scene, this.camera);
 
-    if (this.isSoftwareGl) {
-      this.afterDraw(this.tick);
-    } else {
-      this.frameId = requestAnimationFrame(this.tick);
-    }
+    if (this.isSoftwareGl) this.afterDraw(this.tick);
+    else this.frameId = requestAnimationFrame(this.tick);
   };
 
   public dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
-
     const dom = this.renderer.domElement;
     dom.removeEventListener('pointermove', this.onPointerMove);
     dom.removeEventListener('pointerdown', this.onPointerDown);
     dom.removeEventListener('pointerup', this.onPointerUp);
+    dom.removeEventListener('pointerleave', this.onPointerLeave);
     dom.removeEventListener('webglcontextlost', this.onContextLost);
     window.removeEventListener('resize', this.onResize);
     this.controls.removeEventListener('start', this.handleControlsStart);
     this.controls.dispose();
-
+    this.updateSightlineArc(null);
+    this.env.dispose();
+    this.stage.dispose();
+    this.nature.dispose();
+    this.skyEnv?.dispose();
+    this.roomEnv?.dispose();
+    this.pmrem.dispose();
+    disposeChairGeometries();
     this.disposables.forEach((d) => d.dispose());
+    this.composer?.dispose();
     this.renderer.dispose();
-    if (dom.parentElement === this.container) {
-      this.container.removeChild(dom);
-    }
+    if (dom.parentElement === this.container) this.container.removeChild(dom);
   }
 }

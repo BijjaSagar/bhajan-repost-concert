@@ -1,614 +1,506 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronUp,
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  Box,
   Compass,
   Eye,
+  EyeOff,
+  LayoutGrid,
   Mic,
+  Minus,
+  Moon,
   Plus,
-  Check,
-  RotateCcw,
+  Sparkles,
+  Sun,
+  Sunset,
+  Timer,
+  Wand2,
 } from 'lucide-react';
-import {
-  SECTION_MAP,
-  SeatData,
-  SectionId,
-  VENUE_SECTIONS,
-} from '../data/venueData';
-import { ArenaSceneManager, CameraMode } from '../three/ArenaSceneManager';
+import { EVENT, SECTION_MAP, SeatData, SectionId, TIER_ORDER, formatINR } from '../data/venueData';
+import { ArenaSceneManager, AudioFrame, CameraMode } from '../three/ArenaSceneManager';
+import { formatHour, phaseFor, SUNSET_HOUR, ThemeMode } from '../lib/showTime';
+import { findBestAvailable } from '../lib/bestAvailable';
+import { Sticker, Wordmark } from './ui/Brand';
+import { SeatTicketCard } from './arena/SeatTicketCard';
+import { VenueMap2D } from './arena/VenueMap2D';
+import { ZoneRail } from './arena/ZoneRail';
 
 interface ArenaPlaygroundProps {
   seats: SeatData[];
   activeSectionId: SectionId;
   previewSeat: SeatData | null;
   cartSeatIds: Set<string>;
+  cartSeats: SeatData[];
   bookedSeatIds: Set<string>;
   cameraMode: CameraMode;
+  showHour: number;
+  themeMode: ThemeMode;
+  musicOn: boolean;
+  holdUntil: number | null;
+  onShowHour: (h: number) => void;
+  onAutoTime: () => void;
+  onToggleMusic: () => void;
   onSelectSection: (sectionId: SectionId) => void;
   onSelectSeatForPreview: (seat: SeatData) => void;
+  onPreviewSeatNoFly: (seat: SeatData) => void;
   onToggleCartSeat: (seat: SeatData) => void;
+  onAddSeats: (seats: SeatData[]) => void;
   onChangeCameraMode: (mode: CameraMode) => void;
-  onProceedToCheckout: () => void;
+  onCheckout: () => void;
+  audioProvider: () => AudioFrame;
   sceneRefOut: React.MutableRefObject<ArenaSceneManager | null>;
 }
 
-export const ArenaPlayground: React.FC<ArenaPlaygroundProps> = ({
-  seats,
-  activeSectionId,
-  previewSeat,
-  cartSeatIds,
-  bookedSeatIds,
-  cameraMode,
-  onSelectSection,
-  onSelectSeatForPreview,
-  onToggleCartSeat,
-  onChangeCameraMode,
-  onProceedToCheckout,
-  sceneRefOut,
-}) => {
-  const canvasMountRef = useRef<HTMLDivElement | null>(null);
-  const [dockExpanded, setDockExpanded] = useState(true);
+export const ArenaPlayground: React.FC<ArenaPlaygroundProps> = (p) => {
+  const { seats, activeSectionId, previewSeat, cartSeatIds, cartSeats, bookedSeatIds, cameraMode, showHour, themeMode, musicOn, sceneRefOut } = p;
+  const mountRef = useRef<HTMLDivElement | null>(null);
+  const [ready, setReady] = useState(false);
+  const [exploring, setExploring] = useState(false);
+  const [view, setView] = useState<'3d' | 'map'>('3d');
+  const [uiHidden, setUiHidden] = useState(false);
+  const [railTab, setRailTab] = useState<'zones' | 'map'>('zones');
+  const [mobileSheet, setMobileSheet] = useState(false);
   const [isFlying, setIsFlying] = useState(false);
-  const [hoveredSeat, setHoveredSeat] = useState<{
-    seat: SeatData;
-    x: number;
-    y: number;
-  } | null>(null);
+  const [hovered, setHovered] = useState<{ seat: SeatData; x: number; y: number } | null>(null);
   const [webglError, setWebglError] = useState(false);
+  const [bestOpen, setBestOpen] = useState(false);
+  const [qty, setQty] = useState(2);
+  const [bestMsg, setBestMsg] = useState('');
+  const [now, setNow] = useState(Date.now());
 
-  // Keep latest callbacks in refs so Three.js scene mounts once and never resets
-  const callbacksRef = useRef({
-    onSelectSeatForPreview,
-    onSelectSection,
-  });
-  callbacksRef.current = {
-    onSelectSeatForPreview,
-    onSelectSection,
-  };
+  const cb = useRef(p);
+  cb.current = p;
 
   useEffect(() => {
-    const mount = canvasMountRef.current;
+    const mount = mountRef.current;
     if (!mount) return;
-
     let manager: ArenaSceneManager | null = null;
     try {
       manager = new ArenaSceneManager(mount, seats, {
         onSeatClick: (seat) => {
-          callbacksRef.current.onSelectSeatForPreview(seat);
-        },
-        onSectionClick: (sectionId) => {
-          callbacksRef.current.onSelectSection(sectionId);
-        },
-        onSeatHover: (seat, pos) => {
-          if (seat && pos) {
-            setHoveredSeat({ seat, x: pos.x, y: pos.y });
-          } else {
-            setHoveredSeat(null);
+          const taken = seat.isReserved || cb.current.bookedSeatIds.has(seat.id);
+          if (!taken) {
+            setExploring(true);
+            cb.current.onSelectSeatForPreview(seat);
           }
         },
-        onCameraFlightStateChange: (flying) => {
-          setIsFlying(flying);
+        onSectionClick: (id) => {
+          setExploring(true);
+          cb.current.onSelectSection(id);
         },
+        onSeatHover: (seat, pos) => setHovered(seat && pos ? { seat, x: pos.x, y: pos.y } : null),
+        onCameraFlightStateChange: setIsFlying,
+        onReady: () => setTimeout(() => setReady(true), 300),
       });
+      manager.setAudioProvider(() => cb.current.audioProvider());
+      manager.setShowHour(cb.current.showHour, true);
       sceneRefOut.current = manager;
-    } catch {
+    } catch (e) {
+      console.error(e);
       setWebglError(true);
+      setReady(true);
     }
-
     return () => {
-      if (manager) {
-        manager.dispose();
-        sceneRefOut.current = null;
-      }
+      manager?.dispose();
+      sceneRefOut.current = null;
     };
   }, [seats, sceneRefOut]);
 
-  // Sync seat highlight colors & beacon whenever preview / cart / booked state changes
   useEffect(() => {
-    sceneRefOut.current?.syncSeatStates(
-      previewSeat?.id ?? null,
-      cartSeatIds,
-      bookedSeatIds,
-    );
-  }, [previewSeat, cartSeatIds, bookedSeatIds, sceneRefOut]);
+    sceneRefOut.current?.syncSeatStates(previewSeat?.id ?? null, cartSeatIds, bookedSeatIds);
+  }, [previewSeat, cartSeatIds, bookedSeatIds, sceneRefOut, ready]);
 
-  // Keyboard shortcut 'H' to toggle dock for Cinema Mode
+  useEffect(() => {
+    sceneRefOut.current?.setShowHour(showHour);
+  }, [showHour, sceneRefOut]);
+
+  // any deliberate navigation (from elsewhere on the page) opens explore mode
+  useEffect(() => {
+    if (cameraMode !== 'arena' || previewSeat) setExploring(true);
+  }, [cameraMode, previewSeat]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (
-        e.key.toLowerCase() === 'h' &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement)
-      ) {
-        setDockExpanded((prev) => !prev);
-      }
+      const t = e.target as HTMLElement;
+      if (['INPUT', 'TEXTAREA'].includes(t.tagName)) return;
+      if (e.key.toLowerCase() === 'h') setUiHidden((v) => !v);
+      if (e.key === 'Escape') setUiHidden(false);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const activeSection = SECTION_MAP[activeSectionId];
+  useEffect(() => {
+    if (!p.holdUntil) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [p.holdUntil]);
 
-  const sectionSeatsByRow = useMemo(() => {
-    const filtered = seats.filter((s) => s.sectionId === activeSectionId);
-    const grouped = new Map<string, SeatData[]>();
-    filtered.forEach((seat) => {
-      const list = grouped.get(seat.rowLabel) ?? [];
-      list.push(seat);
-      grouped.set(seat.rowLabel, list);
-    });
-    return Array.from(grouped.entries());
-  }, [seats, activeSectionId]);
+  const holdLeft = p.holdUntil ? Math.max(0, p.holdUntil - now) : 0;
+  const holdLabel = `${Math.floor(holdLeft / 60000)}:${String(Math.floor((holdLeft % 60000) / 1000)).padStart(2, '0')}`;
 
-  const activeSectionAvailableCount = useMemo(() => {
-    return seats.filter(
-      (s) =>
-        s.sectionId === activeSectionId &&
-        !s.isReserved &&
-        !bookedSeatIds.has(s.id),
-    ).length;
-  }, [seats, activeSectionId, bookedSeatIds]);
+  const minPrice = useMemo(() => Math.min(...TIER_ORDER.map((g) => SECTION_MAP[g[0]].price)), []);
+  const openTotal = useMemo(() => seats.filter((s) => !s.isReserved && !bookedSeatIds.has(s.id)).length, [seats, bookedSeatIds]);
 
-  const previewIsReserved =
-    previewSeat !== null &&
-    (previewSeat.isReserved || bookedSeatIds.has(previewSeat.id));
-  const previewInCart =
-    previewSeat !== null && cartSeatIds.has(previewSeat.id);
+  const previewTaken = !!previewSeat && (previewSeat.isReserved || bookedSeatIds.has(previewSeat.id));
+  const previewInCart = !!previewSeat && cartSeatIds.has(previewSeat.id);
+  const phase = phaseFor(showHour);
+  const TimeIcon = showHour < 17.6 ? Sun : showHour < 19.2 ? Sunset : Moon;
 
-  return (
-    <section
-      id="arena"
-      aria-label="Interactive 3D Concert Arena and Seat Preview"
-      className="relative w-full h-[calc(100vh-64px)] min-h-[640px] bg-[#0F0607] overflow-hidden"
-    >
-      {/* Dedicated WebGL Mount Container */}
-      <div
-        ref={canvasMountRef}
-        className="absolute inset-0 w-full h-full"
-      />
+  const startExploring = () => {
+    setExploring(true);
+    p.onSelectSection(activeSectionId);
+  };
 
-      {/* Graceful Fallback if WebGL unavailable */}
-      {webglError && (
-        <div className="absolute inset-0 flex items-center justify-center bg-[#180A0C] p-8 text-center">
-          <div className="max-w-md space-y-3">
-            <img
-              src="/assets/aistudio/IMG-20261218-WA0016_2deffa98.jpg"
-              alt="Bhajan Repost Arena Layout"
-              referrerPolicy="no-referrer"
-              className="w-64 mx-auto rounded-lg border border-amber-400/30"
-            />
-            <p className="text-sm text-[#F5E8D0]/80">
-              Interactive 3D preview requires WebGL. You can still select sections and seats from the console below.
-            </p>
-          </div>
-        </div>
-      )}
+  const pickBest = () => {
+    const group = TIER_ORDER.find((g) => g.includes(activeSectionId)) ?? [activeSectionId];
+    const unavailable = new Set([...bookedSeatIds, ...cartSeatIds]);
+    const run = findBestAvailable(seats, group, qty, unavailable);
+    if (!run) {
+      setBestMsg(`No ${qty} seats together left here — try fewer or another zone.`);
+      return;
+    }
+    setBestMsg('');
+    setBestOpen(false);
+    p.onAddSeats(run);
+    p.onSelectSeatForPreview(run[Math.floor(run.length / 2)]);
+  };
 
-      {/* Top-Left Clean Editorial Title Lockup (Unboxed, Zero Viewport Occlusion) */}
-      <div className="pointer-events-none absolute top-5 left-6 z-10 max-w-xl">
-        <div className="flex flex-wrap items-center gap-2 text-xs font-medium tracking-wide text-amber-300/90">
-          <span>15 May 2026</span>
-          <span aria-hidden="true">·</span>
-          <span>4 PM Onwards</span>
-          <span aria-hidden="true">·</span>
-          <span>Oracle Lifestyle Epoma, AAU</span>
-        </div>
-        <h1 className="mt-1.5 font-display text-2xl sm:text-3xl font-bold text-[#FFF8EC] leading-tight tracking-tight [text-wrap:balance] drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
-          Bhajan Repost — Arena &amp; Seat Sightline
-        </h1>
-        <p className="mt-1 text-xs sm:text-sm text-[#F5E8D0]/80 max-w-md drop-shadow-[0_1px_6px_rgba(0,0,0,0.9)]">
-          {cameraMode === 'seat' && previewSeat
-            ? `Viewing from ${SECTION_MAP[previewSeat.sectionId].name}, Seat ${previewSeat.label} angled toward the Main Ramp.`
-            : cameraMode === 'ramp'
-              ? 'Focused on the Main Ramp performer platform.'
-              : 'Click any section or seat pod to glide smoothly into its live view toward the Main Ramp.'}
-        </p>
-      </div>
+  const pickFromMap = (s: SeatData) => {
+    p.onPreviewSeatNoFly(s);
+  };
 
-      {/* Hover Tooltip over 3D Seat (No backdrop-blur over WebGL) */}
-      {hoveredSeat && (
-        <div
-          className="pointer-events-none fixed z-30 bg-[#190B0C]/95 border border-amber-400/40 rounded-lg px-3 py-2 text-xs shadow-xl"
-          style={{
-            left: Math.min(hoveredSeat.x + 14, window.innerWidth - 220),
-            top: Math.max(hoveredSeat.y - 68, 72),
+  /* --------------------------------- UI blocks --------------------------------- */
+  const controlBar = (
+    <div className="glass-strong rounded-full p-1.5 flex items-center gap-1.5">
+      <div className="seg !border-0 !bg-transparent" role="radiogroup" aria-label="Camera">
+        <button type="button" data-active={view === '3d' && (cameraMode === 'arena' || cameraMode === 'section')} onClick={() => { setView('3d'); p.onChangeCameraMode('arena'); }}>
+          <Compass className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Lawn</span>
+        </button>
+        <button
+          type="button"
+          data-active={view === '3d' && cameraMode === 'seat'}
+          onClick={() => {
+            setView('3d');
+            const s = previewSeat ?? seats.find((x) => x.sectionId === activeSectionId && !x.isReserved && !bookedSeatIds.has(x.id));
+            if (s) p.onSelectSeatForPreview(s);
           }}
         >
-          <div className="flex items-center justify-between gap-4 font-semibold text-[#FFF8EC]">
-            <span>
-              {SECTION_MAP[hoveredSeat.seat.sectionId].shortName} ·{' '}
-              <span className="font-mono">{hoveredSeat.seat.label}</span>
-            </span>
-            <span className="font-mono text-amber-300 tabular-nums">
-              ₹{hoveredSeat.seat.price.toLocaleString('en-IN')}
-            </span>
+          <Eye className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Seat view</span>
+        </button>
+        <button type="button" data-active={view === '3d' && cameraMode === 'ramp'} onClick={() => { setView('3d'); p.onChangeCameraMode('ramp'); }}>
+          <Mic className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Singer</span>
+        </button>
+      </div>
+      <span className="w-px h-7 bg-[var(--line)] hidden md:block" />
+      <div className="hidden md:flex items-center gap-2.5 pl-1 pr-2">
+        <span className="grid place-items-center w-8 h-8 rounded-full text-white shrink-0 transition-all duration-700" style={{ background: showHour < SUNSET_HOUR ? 'var(--grad-warm)' : 'var(--grad-cool)' }}>
+          <TimeIcon className="w-4 h-4" />
+        </span>
+        <div className="w-44">
+          <div className="flex items-center justify-between text-[11px] leading-none mb-1.5">
+            <span className="font-mono font-semibold tabular-nums">{formatHour(showHour)}</span>
+            <span className="text-muted truncate ml-2">{themeMode === 'auto' ? 'Live · ' : ''}{phase.label}</span>
           </div>
-          <div className="mt-0.5 text-[11px] text-[#F5E8D0]/70 tabular-nums">
-            {hoveredSeat.seat.isReserved || bookedSeatIds.has(hoveredSeat.seat.id)
-              ? 'Reserved'
-              : `${hoveredSeat.seat.distanceToRamp}m to Main Ramp · Click to glide`}
+          <input className="range" type="range" min={16} max={22} step={0.25} value={showHour} onChange={(e) => p.onShowHour(Number(e.target.value))} aria-label="Show time" />
+        </div>
+        <button type="button" className="btn btn-icon !w-8 !h-8" data-active={themeMode === 'auto'} onClick={p.onAutoTime} title="Follow the real clock" aria-label="Follow the real clock">
+          <Sparkles className="w-3.5 h-3.5" />
+        </button>
+      </div>
+      <span className="w-px h-7 bg-[var(--line)]" />
+      <button type="button" className="btn btn-icon !w-9 !h-9" onClick={() => setUiHidden(true)} title="Cinema mode (H)" aria-label="Hide interface">
+        <EyeOff className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
+  const bestAvailable = (
+    <div className="relative">
+      <button type="button" className="btn btn-royal px-4 py-2.5 text-xs" onClick={() => setBestOpen((v) => !v)} aria-expanded={bestOpen}>
+        <Wand2 className="w-4 h-4" /> Best available
+      </button>
+      {bestOpen && (
+        <div className="absolute top-full right-0 mt-2 w-72 glass-strong rounded-3xl p-4 pop-in z-30">
+          <div className="text-sm font-bold">How many of you?</div>
+          <div className="text-xs text-muted">We'll find seats together in {SECTION_MAP[activeSectionId].name.replace(/ (Left|Right)$/, '')}.</div>
+          <div className="flex items-center justify-between mt-3">
+            <button type="button" className="btn btn-icon" onClick={() => setQty((q) => Math.max(1, q - 1))} aria-label="Fewer">
+              <Minus className="w-4 h-4" />
+            </button>
+            <span className="font-heavy text-4xl tabular-nums">{qty}</span>
+            <button type="button" className="btn btn-icon" onClick={() => setQty((q) => Math.min(8, q + 1))} aria-label="More">
+              <Plus className="w-4 h-4" />
+            </button>
+          </div>
+          {bestMsg && <p className="text-xs text-[var(--sindoor)] mt-2 font-semibold">{bestMsg}</p>}
+          <button type="button" className="btn btn-primary w-full mt-3 py-2.5 text-sm" onClick={pickBest}>
+            Find {qty} seat{qty > 1 ? 's' : ''} <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
+  const rail = (
+    <ZoneRail
+      seats={seats}
+      activeSectionId={activeSectionId}
+      previewSeat={previewSeat}
+      cartSeatIds={cartSeatIds}
+      cartSeats={cartSeats}
+      bookedSeatIds={bookedSeatIds}
+      tab={railTab}
+      onTab={setRailTab}
+      onSelectSection={(id) => {
+        setExploring(true);
+        p.onSelectSection(id);
+      }}
+      onPickSeat={(s) => (view === 'map' ? pickFromMap(s) : p.onSelectSeatForPreview(s))}
+      onRemoveSeat={p.onToggleCartSeat}
+      onCheckout={p.onCheckout}
+      className="h-full"
+    />
+  );
+
+  return (
+    <section id="arena" aria-label="Interactive 3D concert lawn" className="relative w-full h-[100svh] min-h-[640px] overflow-hidden" style={{ background: 'var(--bg)' }}>
+      <div ref={mountRef} className={`absolute inset-0 transition-[filter,transform] duration-700 ${view === 'map' ? 'blur-md scale-[1.03] brightness-75' : ''}`} />
+
+      {/* cinematic vignette */}
+      <div className="pointer-events-none absolute inset-0" style={{ background: 'radial-gradient(120% 90% at 55% 45%, transparent 55%, rgba(10,2,4,.38) 100%)' }} />
+
+      {/* loading veil */}
+      <div className={`absolute inset-0 z-[45] grid place-items-center transition-opacity duration-1000 paper ${ready ? 'opacity-0 pointer-events-none' : 'opacity-100'}`} aria-hidden={ready}>
+        <div className="text-center">
+          <Wordmark size="lg" />
+          <div className="loader-orb mx-auto mt-8" />
+          <div className="mt-4 text-sm font-semibold opacity-70">Setting up the lawn — chairs, lights & marigolds</div>
+        </div>
+      </div>
+
+      {webglError && (
+        <div className="absolute inset-0 grid place-items-center p-8 text-center z-10">
+          <div className="max-w-md glass rounded-3xl p-6">
+            <p className="text-sm text-soft">Your browser can't show the 3D lawn. Switch to the seat map to book.</p>
           </div>
         </div>
       )}
 
-      {/* Collapsible Bottom Control Dock (Zero Center Occlusion, No backdrop-blur) */}
-      <div
-        className={`absolute left-1/2 -translate-x-1/2 bottom-4 z-20 w-[min(980px,95vw)] transition-transform duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          dockExpanded ? 'translate-y-0' : 'translate-y-[calc(100%-36px)]'
-        }`}
-      >
-        {/* Collapse / Expand Handle */}
-        <div className="flex justify-center">
-          <button
-            type="button"
-            onClick={() => setDockExpanded((v) => !v)}
-            className="flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-[#FFF8EC] bg-[#1C0B0D] border border-b-0 border-amber-400/30 rounded-t-lg hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-          >
-            {dockExpanded ? (
-              <>
-                <ChevronDown className="w-3.5 h-3.5 text-amber-400" />
-                <span>Hide Seat Console</span>
-              </>
-            ) : (
-              <>
-                <ChevronUp className="w-3.5 h-3.5 text-amber-400" />
-                <span>Open Seat Console</span>
-              </>
-            )}
-          </button>
-        </div>
+      {/* ===================== INTRO ===================== */}
+      <div className={`absolute inset-0 z-20 transition-all duration-1000 ${exploring || uiHidden ? 'opacity-0 pointer-events-none -translate-x-6' : 'opacity-100'}`} aria-hidden={exploring}>
+        <div className="absolute inset-y-0 left-0 w-full lg:w-[64%] pointer-events-none" style={{ background: 'linear-gradient(90deg, var(--scrim) 0%, var(--scrim) 30%, transparent 100%)' }} />
+        <div className="absolute inset-x-0 bottom-0 h-1/2 lg:hidden pointer-events-none" style={{ background: 'linear-gradient(0deg, var(--scrim), transparent)' }} />
+        {exploring ? null : (
+          <div className="relative h-full max-w-[1440px] mx-auto px-5 sm:px-10 flex flex-col justify-end lg:justify-center pb-28 lg:pb-10 pt-24">
+            <div className="eyebrow flex items-center gap-2 float-in" style={{ ['--d' as string]: '60ms' }}>
+              <span className="w-2 h-2 rounded-full bg-[var(--sindoor)] animate-pulse" /> Bhajan kirtan concert · live on the lawn
+            </div>
+            <div className="relative mt-4 w-fit">
+              <Wordmark size="xl" />
+              <Sticker
+                text="SIT BEFORE YOU BOOK · LIVE 3D LAWN · "
+                center={<span className="font-heavy text-2xl">3D</span>}
+                size={112}
+                className="absolute -right-24 top-2 hidden xl:grid wobble"
+              />
+            </div>
+            <p className="mt-6 text-base sm:text-lg max-w-[34rem] text-soft float-in" style={{ ['--d' as string]: '500ms' }}>
+              Dholak, harmonium and an 808 drop under festoon lights. Fly around the lawn, sit in any chair, and book the exact view you want.
+            </p>
 
-        {/* Main Dock Body */}
-        <div className="bg-[#16090B]/95 border border-amber-400/30 rounded-xl shadow-2xl p-3.5 sm:p-4">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            {/* Column 1: Interactive 2D Venue Floorplan Replica */}
-            <div className="lg:col-span-4 flex flex-col justify-between bg-[#100607] border border-white/10 rounded-lg p-2.5">
-              <div className="flex items-center justify-between text-[11px] font-semibold text-[#F5E8D0]/80 mb-1.5">
-                <span>Venue Floorplan</span>
-                <span className="text-amber-300/90 tabular-nums">
-                  9 Sections · Standing &amp; Elevated
+            {/* ticket stub info strip */}
+            <div className="mt-7 w-fit max-w-full glass rounded-2xl flex items-stretch overflow-x-auto no-scrollbar float-in" style={{ ['--d' as string]: '640ms' }}>
+              {[
+                ['Date', EVENT.dateLabel],
+                ['Gates', EVENT.timeLabel],
+                ['Venue', 'Oracle Lifestyle Epoma'],
+              ].map(([k, v], i) => (
+                <div key={k} className={`px-5 py-3 shrink-0 ${i ? 'border-l-2 border-dashed' : ''}`} style={{ borderColor: 'var(--line)' }}>
+                  <div className="text-[10px] font-bold uppercase tracking-[0.22em] text-muted">{k}</div>
+                  <div className="font-bold text-sm sm:text-base whitespace-nowrap">{v}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-7 flex flex-wrap items-center gap-3 float-in" style={{ ['--d' as string]: '780ms' }}>
+              <button type="button" className="btn btn-primary px-7 py-4 text-sm sm:text-base" onClick={startExploring} disabled={!ready}>
+                Explore the lawn in 3D <ArrowRight className="w-5 h-5" />
+              </button>
+              <button type="button" className="btn btn-glass px-5 py-4 text-sm" onClick={p.onToggleMusic}>
+                <span className="eq text-[var(--saffron)]" data-on={musicOn} aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                  <i />
                 </span>
-              </div>
-
-              <svg
-                viewBox="-21 -27 42 54"
-                className="w-full h-40 sm:h-44 select-none"
-                role="img"
-                aria-label="Interactive concert floorplan showing stage, ramp, and 9 sections"
-              >
-                {/* Stage */}
-                <rect
-                  x="-12.5"
-                  y="-25.5"
-                  width="25"
-                  height="6.8"
-                  rx="1.2"
-                  fill="#2C2728"
-                  stroke="#71717A"
-                  strokeWidth="0.35"
-                />
-                <text
-                  x="0"
-                  y="-21.7"
-                  textAnchor="middle"
-                  fill="#F5E8D0"
-                  fontSize="2.3"
-                  fontWeight="700"
-                >
-                  STAGE
-                </text>
-
-                {/* T-Shaped Ramp */}
-                <path
-                  d="M -1.75 -18.7 L 1.75 -18.7 L 1.75 -11.4 L 3.2 -10.2 L 3.2 -6.2 L 1.75 -5.0 L 1.75 2.8 L -1.75 2.8 L -1.75 -5.0 L -3.2 -6.2 L -3.2 -10.2 L -1.75 -11.4 Z"
-                  fill="#2C2728"
-                  stroke="#F59E0B"
-                  strokeWidth="0.35"
-                />
-                <text
-                  x="0"
-                  y="-7.6"
-                  textAnchor="middle"
-                  fill="#FBBF24"
-                  fontSize="1.65"
-                  fontWeight="800"
-                >
-                  RAMP
-                </text>
-
-                {/* 9 Interactive Section Polygons */}
-                {VENUE_SECTIONS.map((sec) => {
-                  const pts = sec.polygon.map((p) => `${p.x},${p.z}`).join(' ');
-                  const isActive = sec.id === activeSectionId;
-                  const cx =
-                    sec.id === 'fan-pit-left'
-                      ? -8.5
-                      : sec.id === 'fan-pit-right'
-                        ? 8.5
-                        : sec.id === 'diamond-left'
-                          ? -9.8
-                          : sec.id === 'diamond-right'
-                            ? 9.8
-                            : sec.polygon.reduce((a, b) => a + b.x, 0) /
-                              sec.polygon.length;
-                  const cy =
-                    sec.id === 'fan-pit-left' || sec.id === 'fan-pit-right'
-                      ? -14.8
-                      : sec.id === 'diamond-left' || sec.id === 'diamond-right'
-                        ? -0.6
-                        : sec.polygon.reduce((a, b) => a + b.z, 0) /
-                          sec.polygon.length;
-
-                  return (
-                    <g
-                      key={sec.id}
-                      onClick={() => onSelectSection(sec.id)}
-                      className="cursor-pointer transition-opacity"
-                    >
-                      <polygon
-                        points={pts}
-                        fill={sec.color}
-                        fillOpacity={isActive ? 1 : 0.72}
-                        stroke={isActive ? '#FBBF24' : '#181012'}
-                        strokeWidth={isActive ? 0.75 : 0.3}
-                      />
-                      <text
-                        x={cx}
-                        y={cy + 0.6}
-                        textAnchor="middle"
-                        fill="#14090A"
-                        fontSize={sec.elevated ? '1.65' : '1.9'}
-                        fontWeight="800"
-                      >
-                        {sec.shortName.toUpperCase()}
-                      </text>
-                      {sec.elevated && (
-                        <polygon
-                          points={`${cx},${cy + 1.5} ${cx + 0.9},${cy + 2.2} ${cx},${cy + 2.9} ${cx - 0.9},${cy + 2.2}`}
-                          fill="#0F766E"
-                        />
-                      )}
-                    </g>
-                  );
-                })}
-
-                {/* Previewed Seat Marker Dot on Mini-Map */}
-                {previewSeat && (
-                  <circle
-                    cx={previewSeat.position[0]}
-                    cy={previewSeat.position[2]}
-                    r="0.95"
-                    fill="#F59E0B"
-                    stroke="#120708"
-                    strokeWidth="0.35"
-                  />
-                )}
-              </svg>
+                {musicOn ? 'Pause the beat' : 'Play the beat'}
+              </button>
             </div>
 
-            {/* Column 2: Active Section Seat Grid */}
-            <div className="lg:col-span-4 flex flex-col bg-[#100607] border border-white/10 rounded-lg p-2.5">
-              <div className="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    className="w-3 h-3 rounded-sm shrink-0"
-                    style={{ backgroundColor: activeSection.color }}
-                  />
-                  <span className="text-xs font-bold text-[#FFF8EC] truncate">
-                    {activeSection.name}
-                  </span>
+            <dl className="mt-9 hidden sm:flex gap-8 float-in" style={{ ['--d' as string]: '900ms' }}>
+              {[
+                [openTotal.toLocaleString('en-IN'), 'seats open'],
+                ['9', 'zones'],
+                [formatINR(minPrice), 'starting at'],
+              ].map(([v, l]) => (
+                <div key={l}>
+                  <dt className="sr-only">{l}</dt>
+                  <dd className="font-heavy text-3xl leading-none">{v}</dd>
+                  <dd className="text-xs text-muted mt-1">{l}</dd>
                 </div>
-                <span className="text-[11px] font-mono text-amber-300 tabular-nums shrink-0">
-                  {activeSectionAvailableCount} open · ₹{activeSection.price.toLocaleString('en-IN')}
-                </span>
-              </div>
-
-              <div className="mt-2 flex-1 max-h-36 overflow-y-auto seat-scroll space-y-1.5 pr-1">
-                {sectionSeatsByRow.map(([rowLabel, rowSeats]) => (
-                  <div key={rowLabel} className="flex items-center gap-1.5">
-                    <span className="w-4 text-[10px] font-mono font-semibold text-[#F5E8D0]/50 shrink-0">
-                      {rowLabel}
-                    </span>
-                    <div className="flex flex-wrap gap-1">
-                      {rowSeats.map((seat) => {
-                        const isBooked =
-                          seat.isReserved || bookedSeatIds.has(seat.id);
-                        const isInCart = cartSeatIds.has(seat.id);
-                        const isPreviewing = previewSeat?.id === seat.id;
-
-                        let btnClass =
-                          'bg-white/10 text-[#F5E8D0] hover:bg-amber-400/30 border-white/10';
-                        if (isBooked) {
-                          btnClass =
-                            'bg-white/5 text-[#F5E8D0]/25 border-transparent cursor-not-allowed line-through';
-                        } else if (isPreviewing) {
-                          btnClass =
-                            'bg-amber-400 text-[#160809] border-amber-200 font-bold';
-                        } else if (isInCart) {
-                          btnClass =
-                            'bg-emerald-500/85 text-white border-emerald-300 font-semibold';
-                        }
-
-                        return (
-                          <button
-                            key={seat.id}
-                            type="button"
-                            disabled={isBooked}
-                            onClick={() => onSelectSeatForPreview(seat)}
-                            title={`${activeSection.name} ${seat.label} — ₹${seat.price}`}
-                            className={`h-6 min-w-[26px] px-1 text-[10px] font-mono rounded border transition-colors cursor-pointer tabular-nums ${btnClass}`}
-                          >
-                            {seat.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Column 3: Camera Shuttle Controls & Seat Booking Action */}
-            <div className="lg:col-span-4 flex flex-col justify-between bg-[#100607] border border-white/10 rounded-lg p-2.5">
-              {/* Camera Mode Segmented Control */}
-              <div>
-                <div className="flex items-center justify-between text-[11px] text-[#F5E8D0]/70 mb-1.5">
-                  <span className="font-semibold">3D Camera View</span>
-                  {isFlying && (
-                    <span className="text-amber-300 font-medium">
-                      Gliding to vantage...
-                    </span>
-                  )}
-                </div>
-                <div className="grid grid-cols-3 gap-1 p-1 bg-[#1B0D0F] rounded-lg border border-white/10">
-                  <button
-                    type="button"
-                    onClick={() => onChangeCameraMode('arena')}
-                    className={`flex items-center justify-center gap-1 py-1.5 px-2 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      cameraMode === 'arena'
-                        ? 'bg-amber-400 text-[#160809]'
-                        : 'text-[#F5E8D0]/80 hover:text-white'
-                    }`}
-                  >
-                    <Compass className="w-3 h-3 shrink-0" />
-                    <span>Full Arena</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (previewSeat) {
-                        onSelectSeatForPreview(previewSeat);
-                      } else {
-                        const firstOpen = seats.find(
-                          (s) =>
-                            s.sectionId === activeSectionId &&
-                            !s.isReserved &&
-                            !bookedSeatIds.has(s.id),
-                        );
-                        if (firstOpen) onSelectSeatForPreview(firstOpen);
-                      }
-                    }}
-                    className={`flex items-center justify-center gap-1 py-1.5 px-2 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      cameraMode === 'seat'
-                        ? 'bg-amber-400 text-[#160809]'
-                        : 'text-[#F5E8D0]/80 hover:text-white'
-                    }`}
-                  >
-                    <Eye className="w-3 h-3 shrink-0" />
-                    <span>Seat POV</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeCameraMode('ramp')}
-                    className={`flex items-center justify-center gap-1 py-1.5 px-2 text-[11px] font-semibold rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      cameraMode === 'ramp'
-                        ? 'bg-amber-400 text-[#160809]'
-                        : 'text-[#F5E8D0]/80 hover:text-white'
-                    }`}
-                  >
-                    <Mic className="w-3 h-3 shrink-0" />
-                    <span>Main Ramp</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Active Seat Sightline Readout */}
-              <div className="my-2 text-xs">
-                {previewSeat ? (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[#FFF8EC]">
-                        {SECTION_MAP[previewSeat.sectionId].name} ·{' '}
-                        <span className="font-mono text-amber-300">
-                          {previewSeat.label}
-                        </span>
-                      </span>
-                      <span className="font-mono font-bold text-amber-300 tabular-nums">
-                        ₹{previewSeat.price.toLocaleString('en-IN')}
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-[#F5E8D0]/70 tabular-nums">
-                      {previewSeat.distanceToRamp}m to Singer ·{' '}
-                      {previewSeat.viewingAngleDeg}° angle ·{' '}
-                      {previewSeat.sightlineNote}
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-[11px] text-[#F5E8D0]/70 leading-relaxed">
-                    {activeSection.description}
-                  </div>
-                )}
-              </div>
-
-              {/* Primary Booking / Reset Actions */}
-              <div className="flex items-center gap-2">
-                {previewSeat ? (
-                  <button
-                    type="button"
-                    disabled={previewIsReserved}
-                    onClick={() => onToggleCartSeat(previewSeat)}
-                    className={`flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
-                      previewIsReserved
-                        ? 'bg-white/10 text-[#F5E8D0]/40 cursor-not-allowed'
-                        : previewInCart
-                          ? 'bg-emerald-500 text-white hover:bg-emerald-600'
-                          : 'bg-amber-400 text-[#160809] hover:bg-amber-300'
-                    }`}
-                  >
-                    {previewInCart ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        <span>Added to Pass</span>
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>Select Seat {previewSeat.label}</span>
-                      </>
-                    )}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const firstOpen = seats.find(
-                        (s) =>
-                          s.sectionId === activeSectionId &&
-                          !s.isReserved &&
-                          !bookedSeatIds.has(s.id),
-                      );
-                      if (firstOpen) onSelectSeatForPreview(firstOpen);
-                    }}
-                    className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 text-xs font-bold rounded-lg bg-amber-400 text-[#160809] hover:bg-amber-300 transition-colors whitespace-nowrap cursor-pointer"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>Preview {activeSection.shortName} View</span>
-                  </button>
-                )}
-
-                {cartSeatIds.size > 0 ? (
-                  <button
-                    type="button"
-                    onClick={onProceedToCheckout}
-                    className="py-2 px-3 text-xs font-bold rounded-lg bg-[#9B0E11] text-[#FFF8EC] hover:bg-[#B81216] border border-amber-400/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer tabular-nums"
-                  >
-                    Checkout ({cartSeatIds.size})
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => onChangeCameraMode('arena')}
-                    title="Reset to Full Arena Aerial View"
-                    className="p-2 rounded-lg bg-white/5 hover:bg-white/10 text-[#F5E8D0]/80 border border-white/10 transition-colors cursor-pointer shrink-0"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
+              ))}
+            </dl>
           </div>
-        </div>
+        )}
+        <button
+          type="button"
+          onClick={() => document.getElementById('experience')?.scrollIntoView({ behavior: 'smooth' })}
+          className="absolute bottom-6 right-6 hidden lg:flex btn btn-glass px-4 py-2.5 text-xs"
+        >
+          Scroll for the night <ArrowDown className="w-4 h-4" />
+        </button>
       </div>
+
+      {/* ===================== EXPLORE ===================== */}
+      <div className={`absolute inset-0 z-20 pointer-events-none transition-opacity duration-700 ${exploring && !uiHidden ? 'opacity-100' : 'opacity-0'}`}>
+        {exploring && !uiHidden && (
+          <>
+            {/* top-left lockup + mode switch */}
+            <div className="absolute left-4 sm:left-6 top-[84px] pointer-events-auto flex items-start gap-3 fade-in">
+              <button type="button" className="btn btn-icon shrink-0" onClick={() => { setExploring(false); setView('3d'); p.onChangeCameraMode('arena'); }} aria-label="Back to intro">
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+              <div>
+                <div className="font-heavy uppercase text-2xl leading-none" style={{ textShadow: 'var(--overlay-text-shadow)' }}>
+                  {view === 'map' ? 'Seat map' : cameraMode === 'seat' && previewSeat ? `Your view · ${previewSeat.label}` : cameraMode === 'ramp' ? 'On the ramp' : SECTION_MAP[activeSectionId].name}
+                </div>
+                <div className="text-xs font-semibold mt-1 text-soft max-w-[18rem]" style={{ textShadow: 'var(--overlay-text-shadow)' }}>
+                  {view === 'map' ? 'Scroll to zoom · drag to move · hover the prices' : cameraMode === 'seat' ? 'Drag to look around from this chair' : 'Click any chair to sit in it'}
+                </div>
+              </div>
+            </div>
+
+            <div className="absolute left-1/2 -translate-x-1/2 top-[84px] z-30 pointer-events-auto hidden md:block fade-in">
+              <div className="glass-strong rounded-full p-1.5 flex items-center gap-1.5">
+                <div className="seg !border-0 !bg-transparent">
+                  <button type="button" data-active={view === '3d'} onClick={() => setView('3d')}>
+                    <Box className="w-3.5 h-3.5" /> 3D lawn
+                  </button>
+                  <button type="button" data-active={view === 'map'} onClick={() => setView('map')}>
+                    <LayoutGrid className="w-3.5 h-3.5" /> Seat map
+                  </button>
+                </div>
+                {bestAvailable}
+              </div>
+            </div>
+
+            {/* right rail */}
+            <div className="absolute right-4 sm:right-6 top-[84px] bottom-6 w-[360px] pointer-events-auto hidden lg:block slide-in-right">
+              {rail}
+            </div>
+
+            {/* seat ticket card */}
+            {previewSeat && (
+              <div className="absolute left-4 sm:left-6 bottom-[92px] w-[340px] pointer-events-auto hidden lg:block">
+                <SeatTicketCard
+                  seat={previewSeat}
+                  inCart={previewInCart}
+                  taken={previewTaken}
+                  inSeatView={view === '3d' && cameraMode === 'seat'}
+                  onToggle={() => p.onToggleCartSeat(previewSeat)}
+                  onSit={() => {
+                    setView('3d');
+                    p.onSelectSeatForPreview(previewSeat);
+                  }}
+                />
+              </div>
+            )}
+
+            {/* hold timer */}
+            {p.holdUntil && cartSeats.length > 0 && (
+              <div className="absolute left-1/2 -translate-x-1/2 top-[140px] pointer-events-auto hidden md:block pop-in">
+                <div className="chip !py-1.5 !px-3" style={{ borderColor: holdLeft < 120000 ? 'var(--sindoor)' : undefined }}>
+                  <Timer className="w-3.5 h-3.5 text-[var(--saffron)]" />
+                  {cartSeats.length} seat{cartSeats.length > 1 ? 's' : ''} held for you · <span className="font-mono tabular-nums font-bold">{holdLabel}</span>
+                </div>
+              </div>
+            )}
+
+            {/* bottom control bar */}
+            <div className="absolute left-1/2 -translate-x-1/2 bottom-6 pointer-events-auto hidden lg:block slide-in-up" style={{ ['--d' as string]: '120ms' }}>
+              {controlBar}
+            </div>
+
+            {/* 2D seat map overlay */}
+            {view === 'map' && (
+              <div className="absolute left-4 lg:left-[380px] right-4 lg:right-[396px] top-[140px] bottom-[100px] pointer-events-auto glass-strong rounded-[28px] overflow-hidden pop-in hidden md:block">
+                <VenueMap2D
+                  seats={seats}
+                  previewSeatId={previewSeat?.id ?? null}
+                  cartSeatIds={cartSeatIds}
+                  bookedSeatIds={bookedSeatIds}
+                  activeSectionId={activeSectionId}
+                  onPick={pickFromMap}
+                />
+              </div>
+            )}
+
+            {/* mobile bottom */}
+            <div className="lg:hidden absolute inset-x-2 bottom-2 pointer-events-auto space-y-2">
+              {mobileSheet && <div className="h-[52svh] pop-in">{rail}</div>}
+              {previewSeat && !mobileSheet && (
+                <SeatTicketCard
+                  seat={previewSeat}
+                  inCart={previewInCart}
+                  taken={previewTaken}
+                  inSeatView={cameraMode === 'seat'}
+                  onToggle={() => p.onToggleCartSeat(previewSeat)}
+                  onSit={() => p.onSelectSeatForPreview(previewSeat)}
+                />
+              )}
+              <div className="flex items-center gap-2">
+                <div className="flex-1">{controlBar}</div>
+                <button type="button" className="btn btn-primary h-12 px-4 text-xs shrink-0" onClick={() => setMobileSheet((v) => !v)}>
+                  {mobileSheet ? 'Close' : cartSeats.length ? `Zones · ${cartSeats.length}` : 'Zones'}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* flight indicator */}
+      <div className={`absolute left-1/2 -translate-x-1/2 bottom-24 z-20 transition-all duration-500 ${isFlying && exploring ? 'opacity-100' : 'opacity-0 translate-y-2 pointer-events-none'}`}>
+        <span className="chip">
+          <span className="w-2 h-2 rounded-full bg-[var(--saffron)] animate-pulse" /> Gliding to your view…
+        </span>
+      </div>
+
+      {/* cinema mode restore */}
+      {uiHidden && (
+        <button type="button" className="absolute right-6 bottom-6 z-30 btn btn-glass px-4 py-2.5 text-xs fade-in" onClick={() => setUiHidden(false)}>
+          <Eye className="w-4 h-4" /> Show interface (H)
+        </button>
+      )}
+
+      {/* hover tooltip */}
+      {hovered && view === '3d' && (
+        <div className="pointer-events-none fixed z-50 glass-strong rounded-2xl px-3.5 py-2.5 text-xs fade-in" style={{ left: Math.min(hovered.x + 16, window.innerWidth - 240), top: Math.max(hovered.y - 76, 80) }}>
+          <div className="flex items-center justify-between gap-5 font-bold">
+            <span>
+              {SECTION_MAP[hovered.seat.sectionId].shortName} · Row {hovered.seat.rowLabel} · {hovered.seat.colNumber}
+            </span>
+            <span className="font-mono text-[var(--sindoor)] tabular-nums">{formatINR(hovered.seat.price)}</span>
+          </div>
+          <div className="mt-0.5 text-soft">{hovered.seat.isReserved || bookedSeatIds.has(hovered.seat.id) ? 'Taken' : `${hovered.seat.distanceToRamp} m to singer · click to sit here`}</div>
+        </div>
+      )}
     </section>
   );
 };
