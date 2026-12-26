@@ -32,7 +32,7 @@ a { color: inherit; }
 .stage picture, .stage picture img, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 .stage { touch-action: pan-y; } .stage picture img { object-fit: cover; }
 .stage canvas { opacity: 0; transition: opacity .6s; } .stage canvas.on { opacity: 1; }
-.stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, rgba(20, 8, 40, .92), rgba(20, 8, 40, .7) 17%, transparent 27%); }
+.stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, rgba(20, 8, 40, .92), rgba(20, 8, 40, .7) 15%, transparent 22%); }
 .title { position: absolute; top: clamp(20px, 3.4vw, 44px); left: clamp(18px, 3.4vw, 52px); width: min(250px, 40vw); pointer-events: none; }
 .title > p { font-weight: 600; font-size: 16px; }
 .title h1 { margin: 6px 0 14px -6px; }
@@ -49,7 +49,7 @@ a { color: inherit; }
 .tier h2 { font: 400 68px/1 'Bebas Neue', Poppins, sans-serif; letter-spacing: 0; padding-top: 6px; }
 .tier p { font-weight: 600; font-size: 15px; line-height: 1.3; margin-right: auto; } .tier strong { display: block; font-size: 26px; font-weight: 700; }
 .stepper { display: flex; align-items: center; background: var(--night); color: #fff; border-radius: 14px; }
-.stepper button { position: relative; width: 48px; height: 52px; border: 0; background: none; } .stepper button:disabled { opacity: .35; }
+.stepper button:focus-visible { outline-offset: -4px; border-radius: 14px; } .stepper button { position: relative; width: 48px; height: 52px; border: 0; background: none; } .stepper button:disabled { opacity: .35; }
 .stepper i { position: absolute; top: 50%; left: 50%; width: 16px; height: 3px; margin: -1.5px 0 0 -8px; border-radius: 2px; background: currentColor; } .stepper .v { rotate: 90deg; }
 .stepper output { min-width: 26px; text-align: center; font-weight: 700; font-size: 21px; font-variant-numeric: tabular-nums; }
 .pay { background: var(--plum); color: #fff; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 0 clamp(16px, 2vw, 32px); text-align: center; } .pay small { font-size: 14px; line-height: 1.4; }
@@ -82,6 +82,12 @@ footer { background: var(--night); color: #fff; } footer > div:last-child { disp
 .checkout h2 { font-size: 28px; margin-bottom: 14px; } label { display: block; font-weight: 600; font-size: 15px; margin-top: 12px; }
 input:not([type=checkbox]), select { display: block; width: 100%; min-height: 52px; margin-top: 4px; padding: 0 14px; border: 2px solid #bba6c9; border-radius: 12px; background: #fff; font-size: 17px; font-weight: 400; } input:focus-visible, select:focus-visible { border-color: var(--plum); outline-offset: 0; }
 .checkout table { width: 100%; margin-top: 18px; border-collapse: collapse; } .checkout td, .checkout th { padding: 5px 0; text-align: left; } .checkout td:last-child { text-align: right; font-variant-numeric: tabular-nums; } .checkout tr:last-child > * { border-top: 2px solid var(--plum); font-weight: 700; font-size: 19px; padding-top: 10px; }
+.ways { margin: 18px 0 0; padding: 0; border: 0; display: grid; gap: 10px; } .ways legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
+.checkout .ways label { display: flex; gap: 12px; align-items: flex-start; margin: 0; padding: 14px; border: 2px solid #b9a3c9; border-radius: 14px; background: #fff; cursor: pointer; } .checkout .ways label:has(:checked) { border-color: var(--plum); box-shadow: inset 0 0 0 1px var(--plum); background: #fff6da; }
+.checkout .ways input { flex: none; width: 22px; height: 22px; min-height: 0; margin: 1px 0 0; padding: 0; accent-color: var(--plum); } .ways span { display: grid; gap: 2px; } .ways b { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; } .ways small { font-size: 14px; font-weight: 400; line-height: 1.4; }
+.ways em { font-style: normal; font-size: 13px; padding: 1px 8px; border-radius: 6px; background: var(--plum); color: #fff; } .checkout .ways .off { cursor: not-allowed; background: #f1eaf3; }
+@media (max-width: 800px) { .checkout { padding: 20px 20px 14px; } .checkout h2 { font-size: 24px; margin-bottom: 6px; } .checkout .ways { margin-top: 12px; gap: 8px; } .checkout .ways label { padding: 10px 12px; } .checkout form table { margin-top: 10px; } .checkout td, .checkout th { padding: 3px 0; white-space: nowrap; } .checkout .note { margin-top: 4px; } }
+.sent p { margin-top: 12px; } .sent .cta { margin-top: 20px; } .sent a.cta { display: flex; align-items: center; justify-content: center; }
 .checkout .note { margin-top: 10px; } .checkout form .note { text-align: left; } .checkout .cta, .checkout .plain { width: 100%; } .checkout .fine { text-align: center; }
 
 /* tickets */

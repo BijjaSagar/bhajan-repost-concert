@@ -25,4 +25,4 @@
 8. **Domain:** Vercel > Settings > Domains > add `bhajanrepost.in`, then copy the records it shows into GoDaddy DNS.
 9. Buy one real Silver pass, scan it, refund it.
 
-Until steps 1, 2 and 4 are done the site shows "Book on WhatsApp" and never makes a ticket. `SALES_OPEN=0` stops sales at once. Printed passes sold outside `/team` are not counted, so lower the caps by that number.
+Until steps 1, 2 and 4 are done online payment shows "Opens soon", only offline booking on WhatsApp works, and the site never makes a ticket. `SALES_OPEN=0` stops sales at once. Printed passes sold outside `/team` are not counted, so lower the caps by that number.

@@ -19,7 +19,7 @@ export const SHOTS: Shot[] = [
   { beats: 8, from: [-4.4, -4.4, 2.0], to: [1.6, -4.4, 2.2], look: [.6, 5, 7.6], lookTo: [0, 5, 7.9], wide: [18, 18], tall: [11, 11], pat: 2, beam: 1.3 },
   { beats: 12, from: [-1.6, -4.6, 2.9], to: [-4.0, -2.4, 2.9], look: [-6.9, 10, 5.4], lookTo: [-7.4, 10, 5.5], wide: [13.5, 10.6], tall: [5.4, 4.7], pat: 1, beam: .55 },
   { beats: 12, from: [1.6, -4.6, 2.9], to: [4.0, -2.4, 2.9], look: [6.9, 10, 5.4], lookTo: [7.4, 10, 5.5], wide: [13.5, 10.6], tall: [5.4, 4.7], pat: 1, beam: .55 },
-  { beats: 16, from: [0, -7.2, 3.4], to: [0, -4.6, 3.6], look: [0, 10.5, 5.7], lookTo: [0, 10.5, 5.7], wide: [18.6, 16.4], tall: [12.6, 12.2], pat: 0, beam: .4, plain: true,
+  { beats: 16, from: [0, -7.2, 3.4], to: [0, -4.6, 3.6], look: [0, 10.5, 5.7], lookTo: [0, 10.5, 5.7], wide: [23, 21.8], tall: [12.6, 12.2], pat: 0, beam: .4, plain: true,
     led: [[0, 'main'], [8, 'pow']], ledTall: [[0, 'py'], [4, 'ps'], [8, 'p1']] },
   { beats: 12, from: [-5.6, -4.9, 1.5], to: [5.6, -4.9, 1.5], look: [-5.2, .1, 2.0], lookTo: [5.2, .1, 2.0], tallZ: 1.25, wide: [8.6, 8.6], tall: [4.6, 4.6], pat: 0, beam: .5 },
   { beats: 16, from: [-6.5, -23, 5.4], to: [5.5, -20, 4.2], look: [.3, 6, 7.6], lookTo: [0, 6, 7.1], wide: [36, 32], tall: [22.5, 21.5], pat: 1, beam: 1.05,

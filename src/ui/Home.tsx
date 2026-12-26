@@ -29,7 +29,8 @@ export function Home({ go }: { go: Go }) {
 
   const count = qty.gold + qty.silver;
   const total = qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price;
-  const soldText = (t: Tier) => (config?.office[t] ? 'Sold out online' : 'Sold out');
+  /** Sold out online still leaves the offline passes, so only a full section is closed. */
+  const gone = (t: Tier) => Boolean(config?.soldOut[t] && !config.office[t]);
   const change = (t: Tier, n: number) => {
     setQty((q) => ({ ...q, [t]: Math.max(0, n) }));
     setNudge(false);
@@ -62,20 +63,18 @@ export function Home({ go }: { go: Go }) {
         </button>
         <section className="book" id="book" aria-label="Book passes">
           {(['gold', 'silver'] as const).map((t) => {
-            const T = TIERS[t], out = config?.soldOut[t];
+            const T = TIERS[t], out = gone(t);
             return (
               <div key={t} className={`tier ${t}`}>
                 <h2>{T.name}</h2>
-                <p>{T.access}<strong>{out ? soldText(t) : rupees(T.price)}</strong></p>
+                <p>{T.access}<strong>{out ? 'Sold out' : rupees(T.price)}</strong></p>
                 <Stepper label={T.name} value={qty[t]} set={(n) => change(t, n)} max={MAX_PER_ORDER - count} disabled={out} />
               </div>
             );
           })}
           <div className="pay">
-            {config && !config.open
-              ? <a className="cta" href={`https://wa.me/${EVENT.phoneRaw}?text=${encodeURIComponent('I want to book Bhajan Repost passes.')}`}>Book on WhatsApp</a>
-              : <button type="button" className={nudge ? 'cta nudge' : 'cta'} onClick={() => (count ? setCheckout(true) : setNudge(true))}>{count ? `Pay ${rupees(total)}` : 'Book passes'}</button>}
-            <small role="status">{config && !config.open ? 'Online payment opens soon' : nudge ? 'Tap + to add a Gold or Silver pass' : count >= MAX_PER_ORDER ? `${MAX_PER_ORDER} passes is the limit per booking` : count ? `${count} pass${count > 1 ? 'es' : ''}, plus online payment charge` : 'UPI, card or net banking'}</small>
+            <button type="button" className={nudge ? 'cta nudge' : 'cta'} onClick={() => (count ? setCheckout(true) : setNudge(true))}>{count ? `Book ${count} pass${count > 1 ? 'es' : ''}, ${rupees(total)}` : 'Book passes'}</button>
+            <small role="status">{nudge ? 'Tap + to add a Gold or Silver pass' : count >= MAX_PER_ORDER ? `${MAX_PER_ORDER} passes is the limit per booking` : 'Pay online or offline'}</small>
           </div>
         </section>
       </header>
@@ -113,7 +112,7 @@ export function Home({ go }: { go: Go }) {
                 <h3>{T.name}</h3>
                 <p className="access">{T.access}</p>
                 <ul><li>{T.seat}</li><li>{T.gate}</li><li>{T.id === 'gold' ? 'Closest to the stage' : 'Facing the stage and LED screens'}</li></ul>
-                <button type="button" onClick={() => addFromBelow(t)} disabled={config?.soldOut[t]}>{config?.soldOut[t] ? soldText(t) : `Add ${T.name} pass, ${rupees(T.price)}`}</button>
+                <button type="button" onClick={() => addFromBelow(t)} disabled={gone(t)}>{gone(t) ? 'Sold out' : `Add ${T.name} pass, ${rupees(T.price)}`}</button>
               </article>
             );
           })}
@@ -134,7 +133,7 @@ export function Home({ go }: { go: Go }) {
 
       </main>
       <Footer go={go} />
-      {checkout && <Checkout qty={qty} total={total} charge={config?.charge || 'razorpay'} demo={Boolean(config?.demo)} close={() => setCheckout(false)} done={(b) => go(`/t/${b.token}`, b)} go={go} />}
+      {checkout && <Checkout qty={qty} total={total} config={config} close={() => setCheckout(false)} done={(b) => go(`/t/${b.token}`, b)} go={go} />}
     </>
   );
 }
