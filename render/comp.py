@@ -26,7 +26,7 @@ class Shot:
         s.Q=dict(led=c4(0,10.55,6.0,12.19,6.1),ul=c4(-8.35,10.1,6.0,3.05,6.1,.18),ur=c4(8.35,10.1,6.0,3.05,6.1,-.18),rib=c4(0,.085,.8,17.6,.88)); s.off=np.zeros(3)
     def pj(s,P,off=None):
         q=(np.atleast_2d(P)-s.t-(s.off if off is None else off))@s.R; z=-q[:,2]; z=np.where(z<.05,np.nan,z); return np.stack([s.W/2+q[:,0]/z*s.f,s.H/2-q[:,1]/z*s.f,z],1)
-ART={k:cv2.imread(f'{D}a_{k}.png').astype('float32')/255 for k in('logo','main','pow','yash','sar','rib','py','ps','p1','p2')}
+ART={k:cv2.imread(f'{D}a_{k}.png').astype('float32')/255 for k in('logo','main','pow','yash','sar','rib','py','ps','p1','plain')}
 ART={k:v**2.2 for k,v in ART.items()}
 def led_art(kind,t):
     # each slide wipes in with a bright edge, like a real LED playout
@@ -137,7 +137,7 @@ def render(n,dur,cfg,out=None,frames=None,mode='dm'):
                 else: img=cv2.scaleAdd(s.L[k],q,img)
         # screens: haze in front is already in the light layers; the art sits behind it, clean and bright
         E=cfg.get('E',1.0)
-        for key,a,e in(('led',led_art(cfg['led'],t),1.02),('ul',ART['yash'],.86),('ur',ART['sar'],.86),('rib',ART['rib'],.74)):
+        for key,a,e in(('led',led_art(cfg['led'],t),1.02),('ul',ART['plain'] if cfg.get('solo') else ART['yash'],.45 if cfg.get('solo') else .86),('ur',ART['plain'] if cfg.get('solo') else ART['sar'],.45 if cfg.get('solo') else .86),('rib',ART['rib'],.74)):
             M=s.M[key]
             if M.max()<.02: continue
             q=quadwarp(s,a,key)

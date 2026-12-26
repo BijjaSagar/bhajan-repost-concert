@@ -86,7 +86,7 @@ export function Home({ go }: { go: Go }) {
           <div className="big"><img src={asset('yash.webp')} width="640" height="266" alt="Suyash Khanapure's Yash Developers" /><img src={asset('sarovar.webp')} width="640" height="340" alt="Balaji Sarovar Premiere, Solapur, a Sarovar hotel" /></div>
           <h2>Powered by</h2>
           <div className="small">
-            {[['uddyam', 'Uddyam Incubation Centre'], ['udyogvardhini', 'Udyogvardhini, Solapur'], ['prabhav', 'Prabhav'], ['swavalambi', 'Swavalambi Bharat Abhiyan'], ['shiksha', 'Shiksha Sanskriti Utthan Nyas'], ['savishkar', 'Savishkar'], ['bakle', 'Govind Bakle, Bakle NX Cutpiece and Readymade']].map(([f, alt]) => <img key={f} src={asset(`${f}.webp`)} loading="lazy" alt={alt} />)}
+            {[['uddyam', 'Uddyam Incubation Centre'], ['udyogvardhini', 'Udyogvardhini, Solapur'], ['prabhav', 'Prabhav'], ['swavalambi', 'Swavalambi Bharat Abhiyan'], ['shiksha', 'Shiksha Sanskriti Utthan Nyas'], ['savishkar', 'Savishkar']].map(([f, alt]) => <img key={f} src={asset(`${f}.webp`)} loading="lazy" alt={alt} />)}
           </div>
         </section>
 
