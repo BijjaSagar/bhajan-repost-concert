@@ -118,9 +118,11 @@ for x in(-5,0,5): light((x,-7.5,9),(x*.8,6,Z+.8),'#ffd9a8',42000,30,'key',.7,.3,
 light((0,-19,9),(0,-9,0),'#ffe3c4',9000,100,'house',.9,1.5,False)
 # ---- instruments
 def stand_mic(x,y,z,h=1.5,boom=0):
-    lathe([(.0,0),(.14,0),(.14,.015),(.02,.03),(0,.03)],'black',(x,y,z)); rod((x,y,z),(x,y,z+h),.011,'black'); e=(x,y-.05,z+h+.03)
-    if boom: e=(x+boom,y-.35,z+h+.12); rod((x,y,z+h),e,.009,'black')
-    rod(e,(e[0],e[1]-.13,e[2]+.05),.012,'black',12,.017); lathe([(0,-.03),(.02,-.024),(.028,0),(.02,.022),(0,.03)],'chrome',(e[0],e[1]-.16,e[2]+.06),seg=20)
+    # one straight vertical pole, a small clip, and a straight microphone tilted towards the performer
+    lathe([(.0,0),(.14,0),(.14,.015),(.02,.03),(0,.03)],'black',(x,y,z)); rod((x,y,z),(x,y,z+h),.0125,'black',14); rod((x,y,z+h*.52),(x,y,z+h*.52+.07),.02,'black',14)
+    A=V((x,y-.075,z+h-.035)); B=V((x,y+.085,z+h+.055)); d=(B-A).normalized(); rod((x,y,z+h-.02),(x,y,z+h+.02),.02,'black',14)
+    rod(A,B,.013,'black',16,.021); g=B+d*.03; n=9; 
+    lathe([(0,-.036)]+[(.031*math.cos(t),.034*math.sin(t)) for t in [(-math.pi/2)*(1-2*i/n) for i in range(1,n)]]+[(0,.036)],'chrome',tuple(g),tuple(d.to_track_quat('Z','Y').to_euler()),seg=24); rod(g-d*.004,g+d*.004,.0325,'black',24)
 def shell(r,d,loc,rot,m,head='drum'):
     lathe([(r,-d/2),(r,d/2)],m,loc,rot); 
     for s in(-1,1): lathe([(0,s*d/2),(r*.98,s*d/2)],head,loc,rot); lathe([(r-.004,s*d/2-.018),(r+.014,s*d/2-.018),(r+.014,s*d/2+.014),(r-.004,s*d/2+.014)],'chrome',loc,rot)
@@ -182,12 +184,12 @@ M['Lscr']=mat('Lscr','#000000',.2,em='#23c8e4',es=4)
 drums(0,6.6,Z+.7); amp(-2.6,6.9,Z+.7); amp(2.6,6.9,Z+.7)
 box(0,3.2,Z+.14,5.6,1.7,.28,'deck',.015); box(0,3.2,Z+.29,5.2,1.5,.02,'carpet',.004)
 tabla(-1.75,3.0,Z+.3); harmonium(-.6,2.9,Z+.3,.08); harmonium(.75,2.9,Z+.3,-.08); pakhawaj(2.0,3.0,Z+.3,.12)
-for x in(-1.75,-.55,.75,2.0): stand_mic(x+.42,2.65,Z+.28,.62,-.3)
-keys(-5,3.6,Z); stand_mic(-4.3,3.1,Z,1.45,-.3); guitar(4.6,3.3,Z,'orange',-.25); guitar(5.5,3.6,Z,'purple',.1,True); guitar(-6.5,3.9,Z,'wood',.35); amp(6.9,4.6,Z); amp(-7.6,4.6,Z)
+for x in(-1.2,.08,1.42,2.52): stand_mic(x,2.62,Z+.28,.62)
+keys(-5,3.6,Z); stand_mic(-5,3.05,Z,1.42); guitar(4.6,3.3,Z,'orange',-.25); guitar(5.5,3.6,Z,'purple',.1,True); guitar(-6.5,3.9,Z,'wood',.35); amp(6.9,4.6,Z); amp(-7.6,4.6,Z)
 stand_mic(0,1.7,Z,1.55); stand_mic(-3.3,2.5,Z,1.55); stand_mic(3.3,2.5,Z,1.55)
 for x in(-4.6,-1.6,1.6,4.6): wedge(x,1.05,Z,0)
 for y,z,r in((2.95,Z+.32,.0),):
-    for s in(-1,1): lathe([(0,.022),(.018,.02),(.03,.006),(.055,0),(.056,-.003),(0,.012)],'brass',(.08+s*.07,2.65,z),(0,0,0))
+    for s in(-1,1): lathe([(0,.022),(.018,.02),(.03,.006),(.055,0),(.056,-.003),(0,.012)],'brass',(-2.25+s*.07,2.75,z),(0,0,0))
 # ---- 10 sofas, 20 chairs
 def sofa(x,y):
     r=(0,0,0); box(x,y,.2,1.55,.8,.24,'sofa',.05)

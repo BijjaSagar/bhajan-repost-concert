@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { EVENT, MAX_PER_ORDER, TIERS } from '../../shared/event.js';
 import type { Go } from '../App';
 import { api, type Config } from '../lib/api';
@@ -22,8 +22,8 @@ export function Home({ go }: { go: Go }) {
   const [checkout, setCheckout] = useState(false);
   const [nudge, setNudge] = useState(false);
   const [music, setMusic] = useState(false);
-  const [restart, setRestart] = useState(0);
   const song = useRef<HTMLAudioElement | null>(null);
+  const playing = useCallback(() => song.current, []);
   useEffect(() => { api<Config>('config').then(setConfig).catch(() => setConfig(null)); }, []);
   useEffect(() => () => song.current?.pause(), []);
 
@@ -37,7 +37,7 @@ export function Home({ go }: { go: Go }) {
     if (music) { song.current?.pause(); setMusic(false); return; }
     if (!song.current) { song.current = new Audio(asset('bhajan.mp3')); song.current.loop = true; }
     song.current.currentTime = 0;
-    try { await song.current.play(); setRestart((n) => n + 1); setMusic(true); } catch { setMusic(false); }
+    try { await song.current.play(); setMusic(true); } catch { setMusic(false); }
   };
   const addFromBelow = (t: Tier) => {
     if (count < MAX_PER_ORDER) change(t, qty[t] + 1);
@@ -47,7 +47,7 @@ export function Home({ go }: { go: Go }) {
   return (
     <>
       <header className="hero">
-        <Stage restart={restart} />
+        <Stage song={playing} />
         <div className="title">
           <p>{EVENT.presenter} presents</p>
           <h1><img src={asset('logo.svg')} width="2068" height="1120" alt="भजन Repost (Bhajan Repost)" /></h1>

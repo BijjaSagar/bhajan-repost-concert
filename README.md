@@ -6,7 +6,7 @@
 |---|---|
 | Event details, prices, capacity, seating plan | `shared/event.js` |
 | Page | `src/ui/Home.tsx`, styles in `src/style.css` |
-| Concert film (Blender scene and compositor, cut to the song) | `render/`, output in `public/brand/concert-*.mp4` |
+| Live 3D stage (Blender model, baked light, camera plan) | `src/stage/`, model source in `render/` (`bake.py`, then `pack.py`), output in `public/brand/stage/` |
 | Music: "No Copyright Devotional Music" by GNK No Copyright Background Music, credited in the footer | `public/brand/bhajan.mp3` |
 | Orders, payment checks, tickets, team tools | `api/_lib/core.js`, `api/_lib/store.js` |
 | Team page (counts, gate scan, office sale) | `/team` |

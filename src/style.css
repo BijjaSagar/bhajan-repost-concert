@@ -29,9 +29,9 @@ a { color: inherit; }
 /* hero */
 .hero { position: relative; height: 100vh; height: 100svh; min-height: 620px; max-height: 1100px; background: var(--night); color: #fff; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; }
 .stage { position: absolute; inset: 0 0 132px; }
-.stage picture, .stage picture img, .stage video { position: absolute; inset: 0; width: 100%; height: 100%; }
-.stage picture img, .stage video { object-fit: cover; }
-.stage video { opacity: 0; transition: opacity .6s; } .stage video.on { opacity: 1; }
+.stage picture, .stage picture img, .stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.stage { touch-action: pan-y; } .stage picture img { object-fit: cover; }
+.stage canvas { opacity: 0; transition: opacity .6s; } .stage canvas.on { opacity: 1; }
 .stage::after { content: ''; position: absolute; inset: 0; pointer-events: none; background: linear-gradient(100deg, rgba(20, 8, 40, .92), rgba(20, 8, 40, .7) 17%, transparent 27%); }
 .title { position: absolute; top: clamp(20px, 3.4vw, 44px); left: clamp(18px, 3.4vw, 52px); width: min(250px, 40vw); pointer-events: none; }
 .title > p { font-weight: 600; font-size: 16px; }
