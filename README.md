@@ -1,53 +1,26 @@
-# Bhajan Repost — Open-Lawn Concert & 3D Seat Booking
+# भजन Repost: concert site and ticketing
 
-An interactive concert website for **Bhajan Repost**, a Gen Z devotional music concert on an open lawn.
-Visitors explore the venue in 3D, sit in any chair to see their exact view of the stage, pick seats,
-check out and download QR tickets.
+7 January 2027, 6:30 PM, Balaji Sarovar Lawn, Solapur. Site: https://bhajanrepost.in
 
-> All event details, prices, perks and timings are **placeholders** — edit them in `src/data/venueData.ts`
-> and `src/components/ConcertShowcase.tsx`.
+| What | Where |
+|---|---|
+| Event details, prices, capacity, seating plan | `shared/event.js` |
+| Page | `src/ui/Home.tsx`, styles in `src/style.css` |
+| 3D concert (built from the S. M. Patil seating plan) | `src/three/` |
+| Orders, payment checks, tickets, team tools | `api/_lib/core.js`, `api/_lib/store.js` |
+| Team page (counts, gate scan, office sale) | `/team` |
 
 ## Run locally
+`npm install`, copy `.env.example` to `.env.local`, then `npm run dev`. With `DEMO_PAYMENTS=1` no money moves. The team PIN is then `demo` unless you set one.
 
-```bash
-npm install
-npm run dev        # http://localhost:3000
-npm run build      # production build in dist/
-```
+## Go live
+1. **Vercel > Storage:** connect Upstash Redis (adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`).
+2. **Razorpay:** complete KYC, turn on automatic capture, and add `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in Vercel.
+3. **Razorpay > Webhooks:** URL `https://bhajanrepost.in/api/webhook`, event `payment.captured`, a long secret. Put the same secret in `RAZORPAY_WEBHOOK_SECRET`.
+4. Set `TEAM_PIN` (8+ characters), `CAP_GOLD`, `CAP_SILVER`.
+5. Optional Telegram alert for every booking: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+6. Approve the text in `src/ui/Policies.tsx`, fill `officeAddress`, set `POLICIES_APPROVED` to true.
+7. **Domain:** Vercel > Settings > Domains > add `bhajanrepost.in`, then copy the records it shows into GoDaddy DNS.
+8. Buy one real Silver pass, scan it, refund it.
 
-Add `?quality=low` or `?quality=high` to the URL to force a graphics level (useful for testing).
-
-## What's inside
-
-| Area | Where |
-|---|---|
-| Event info, sections, prices, chair layout (≈1,300 chairs) | `src/data/venueData.ts` |
-| 3D scene controller (camera flights, seat view, day→night, bloom) | `src/three/ArenaSceneManager.ts` |
-| Open lawn: grass, trees, hedges, festoon lights, lanterns, risers, VIP decks, food stalls, entrance arch, petals, sky lanterns | `src/three/builders/environment.ts` |
-| Stage: truss + roof, animated LED screens, moving beams, marigold garlands, T-ramp with diyas, singer & band | `src/three/builders/stage.ts` |
-| Real chair models (concert / premium / lounge) + seated crowd | `src/three/builders/chairs.ts` |
-| Sky, sun, moon, stars and the 4 PM → 10 PM colour timeline | `src/three/atmosphere.ts` |
-| Background music — original "rock bhajan" generated live (no audio files) | `src/audio/BhajanBeat.ts` |
-| Day / night theme logic (follows the show time) | `src/lib/showTime.ts`, `src/index.css` |
-| Ticket generator (PNG, multi-page PDF, calendar .ics, QR) | `src/lib/ticket.ts` |
-| Checkout (seats → details → payment → tickets) | `src/components/CheckoutModal.tsx` |
-
-### Theme
-- **Auto** (default) follows the visitor's clock mapped onto the event: daytime before sunset
-  (white theme, sunny lawn), dark theme after ~6:35 PM with festoons, beams and phone lights.
-- The **show-time slider** (4 PM → 10 PM) changes the 3D lawn and the UI theme together.
-
-### Music
-`BhajanBeat` is an original composition generated with the Web Audio API: dholak in keherwa taal,
-manjeera, tanpura drone, harmonium chords and melody, plus an 808 kick, claps, hats and sub bass.
-It starts only when the visitor taps **Play vibe** (browsers block autoplay). The 3D lights, LED
-screens and crowd react to the beat.
-
-## Before going live
-1. **Payments are simulated.** Connect a gateway (e.g. Razorpay or Stripe) in `CheckoutModal.pay()`
-   and confirm the booking on a server — don't trust the browser.
-2. **Seat availability is local.** Bookings are saved in the visitor's browser (`localStorage`) and
-   "taken" seats are generated. A real launch needs a backend that holds seat inventory, locks seats
-   during checkout and issues signed ticket QR codes.
-3. The floorplan says all sections are standing; this build shows chairs. Confirm with the organiser.
-4. Replace placeholder prices, promo codes (`BHAJAN10`, `GENZ100`), schedule and perks.
+Until steps 1 and 2 are done the site shows "Book on WhatsApp" and never makes a ticket. `SALES_OPEN=0` stops sales at once. Printed passes sold outside `/team` are not counted, so lower the caps by that number.

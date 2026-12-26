@@ -5,7 +5,7 @@
  *
  * Key of D (Sa = D). The melody is an original composition in Bilawal (major) thaat.
  */
-import type { AudioFrame } from '../three/builders/stage';
+export interface AudioFrame { level: number; bass: number; beat: number; playing: boolean }
 
 type Chord = number[]; // semitones from D
 
