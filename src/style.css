@@ -82,7 +82,7 @@ footer { background: var(--night); color: #fff; } footer > div:last-child { disp
 .checkout h2 { font-size: 28px; margin-bottom: 14px; } label { display: block; font-weight: 600; font-size: 15px; margin-top: 12px; }
 input:not([type=checkbox]), select { display: block; width: 100%; min-height: 52px; margin-top: 4px; padding: 0 14px; border: 2px solid #bba6c9; border-radius: 12px; background: #fff; font-size: 17px; font-weight: 400; } input:focus-visible, select:focus-visible { border-color: var(--plum); outline-offset: 0; }
 .checkout table { width: 100%; margin-top: 18px; border-collapse: collapse; } .checkout td, .checkout th { padding: 5px 0; text-align: left; } .checkout td:last-child { text-align: right; font-variant-numeric: tabular-nums; } .checkout tr:last-child > * { border-top: 2px solid var(--plum); font-weight: 700; font-size: 19px; padding-top: 10px; }
-.checkout .cta, .checkout .plain { width: 100%; } .checkout .fine { text-align: center; }
+.checkout .note { margin-top: 10px; } .checkout form .note { text-align: left; } .checkout .cta, .checkout .plain { width: 100%; } .checkout .fine { text-align: center; }
 
 /* tickets */
 .tickets { min-height: 100vh; background: var(--navy); color: #fff; text-align: center; padding-bottom: 60px; } .tickets > :not(.strip, ul) { margin-inline: 20px; } .mark { width: 190px; margin: 28px auto 12px !important; }

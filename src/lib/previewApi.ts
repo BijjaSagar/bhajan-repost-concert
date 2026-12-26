@@ -17,7 +17,7 @@ function make(o: typeof pending, via: string): Row {
 }
 export async function previewApi(path: string, body: any): Promise<unknown> {
   await new Promise((r) => setTimeout(r, 350));
-  if (path === 'config') return { open: true, demo: true, soldOut: { gold: false, silver: false } };
+  if (path === 'config') return { open: true, demo: true, charge: 'razorpay', soldOut: { gold: false, silver: false } };
   if (path === 'order') { pending = body; return { orderId: 'preview', demo: true }; }
   if (path === 'verify') return make(pending, 'preview');
   if (path.startsWith('ticket')) { const r = rows.find((x) => path.endsWith(x.token)); if (r) return r; throw new Error('Ticket not found.'); }

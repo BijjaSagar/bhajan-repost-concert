@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { MAX_PER_ORDER, TIERS, EVENT } from '../../shared/event.js';
+import { MAX_PER_ORDER, TIERS, EVENT, onlineCharge } from '../../shared/event.js';
 import { hasStore, store } from './store.js';
 
 const env = process.env;
@@ -7,7 +7,13 @@ const onVercel = Boolean(env.VERCEL);
 /** Demo payments exist only on a developer's machine, never on a deployed site. */
 export const demo = !onVercel && env.DEMO_PAYMENTS === '1';
 const keys = { id: env.RAZORPAY_KEY_ID, secret: env.RAZORPAY_KEY_SECRET };
-const salesOpen = () => env.SALES_OPEN !== '0' && (demo || Boolean(keys.id && keys.secret && hasStore));
+/** Who adds the payment charge for the buyer: 'razorpay' (Convenience Fee Model) or 'site'. Online sales stay shut until this is chosen, so the organiser never pays it by accident. */
+const chargeMode = ['razorpay', 'site'].includes(env.ONLINE_CHARGE) ? env.ONLINE_CHARGE : demo ? 'razorpay' : '';
+const paise = (rupees) => Math.round(rupees * 100);
+const duePaise = (order) => order.due ?? paise(order.amount);
+/** With the Convenience Fee Model the payment is the pass price plus Razorpay's fee, so more is fine and less is not. */
+const paidEnough = (p, order) => p.currency === 'INR' && p.amount >= duePaise(order);
+const salesOpen = () => env.SALES_OPEN !== '0' && (demo || Boolean(keys.id && keys.secret && hasStore && chargeMode));
 const caps = () => ({ gold: Number(env.CAP_GOLD || TIERS.gold.capacity), silver: Number(env.CAP_SILVER || TIERS.silver.capacity) });
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -85,7 +91,7 @@ const publicBooking = (b) => ({ token: b.token, name: b.name, tickets: b.tickets
 export const config = safe(async () => {
   const sold = hasStore || !onVercel ? await store.sold() : { gold: 0, silver: 0 };
   const c = caps();
-  return json({ open: salesOpen(), demo, soldOut: { gold: sold.gold >= c.gold, silver: sold.silver >= c.silver } });
+  return json({ open: salesOpen(), demo, charge: chargeMode || 'razorpay', soldOut: { gold: sold.gold >= c.gold, silver: sold.silver >= c.silver } });
 });
 
 export const createOrder = safe(async (req) => {
@@ -93,13 +99,15 @@ export const createOrder = safe(async (req) => {
   if (!(await store.hit(`order:${ip(req)}`, 30, 600))) return fail(429, 'Too many attempts. Wait a few minutes and try again.');
   const order = readOrder(await req.json().catch(() => null));
   if (order.error) return fail(400, order.error);
+  // Prices and the charge are worked out here, never taken from the browser.
+  order.due = paise(order.amount) + (chargeMode === 'site' ? paise(onlineCharge(order.amount, 'site')) : 0);
   const id = demo ? `demo_${randomKey(10)}` : (await razorpay('/orders', {
-    amount: order.amount * 100, currency: 'INR', receipt: `br_${Date.now()}`,
+    amount: order.due, currency: 'INR', receipt: `br_${Date.now()}`,
     notes: { name: order.name, phone: order.phone, gold: order.qty.gold, silver: order.qty.silver },
   })).id;
   const held = await store.reserve(id, order, caps(), Date.now());
   if (held !== 'ok') return fail(409, `Not enough ${TIERS[held].name} passes left for this order. Reduce the quantity or choose the other section.`);
-  return json({ orderId: id, amount: order.amount, key: keys.id, demo });
+  return json({ orderId: id, amount: order.amount, due: order.due, key: keys.id, demo });
 });
 
 export const verifyPayment = safe(async (req) => {
@@ -111,7 +119,7 @@ export const verifyPayment = safe(async (req) => {
     const paymentId = String(b.razorpay_payment_id || '');
     if (!same(hmac(`${orderId}|${paymentId}`, keys.secret), b.razorpay_signature || '')) return fail(400, 'This payment could not be verified.');
     const p = await razorpay(`/payments/${encodeURIComponent(paymentId)}`);
-    if (p.order_id !== orderId || p.amount !== order.amount * 100) return fail(400, 'This payment does not match the order.');
+    if (p.order_id !== orderId || !paidEnough(p, order)) return fail(400, 'This payment does not match the order.');
     if (p.status === 'authorized') await razorpay(`/payments/${paymentId}/capture`, { amount: p.amount, currency: 'INR' });
     else if (p.status !== 'captured') return fail(402, 'The payment is not complete yet.');
   }
@@ -127,7 +135,7 @@ export const webhook = safe(async (req) => {
   const p = e.payload?.payment?.entity;
   if (e.event !== 'payment.captured' || !p?.order_id) return json({ ok: true });
   const order = await store.order(p.order_id);
-  if (order && p.amount === order.amount * 100) await issue(p.order_id, order, 'online', p.id);
+  if (order && paidEnough(p, order)) await issue(p.order_id, order, 'online', p.id);
   return json({ ok: true });
 });
 

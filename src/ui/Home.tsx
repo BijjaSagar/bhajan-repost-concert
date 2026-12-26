@@ -74,7 +74,7 @@ export function Home({ go }: { go: Go }) {
             {config && !config.open
               ? <a className="cta" href={`https://wa.me/${EVENT.phoneRaw}?text=${encodeURIComponent('I want to book Bhajan Repost passes.')}`}>Book on WhatsApp</a>
               : <button type="button" className={nudge ? 'cta nudge' : 'cta'} onClick={() => (count ? setCheckout(true) : setNudge(true))}>{count ? `Pay ${rupees(total)}` : 'Book passes'}</button>}
-            <small role="status">{config && !config.open ? 'Online payment opens soon' : nudge ? 'Tap + to add a Gold or Silver pass' : count >= MAX_PER_ORDER ? `${MAX_PER_ORDER} passes is the limit per booking` : count ? `${count} pass${count > 1 ? 'es' : ''}, ticket comes instantly` : 'UPI, card or net banking'}</small>
+            <small role="status">{config && !config.open ? 'Online payment opens soon' : nudge ? 'Tap + to add a Gold or Silver pass' : count >= MAX_PER_ORDER ? `${MAX_PER_ORDER} passes is the limit per booking` : count ? `${count} pass${count > 1 ? 'es' : ''}, plus online payment charge` : 'UPI, card or net banking'}</small>
           </div>
         </section>
       </header>
@@ -133,7 +133,7 @@ export function Home({ go }: { go: Go }) {
 
       </main>
       <Footer go={go} />
-      {checkout && <Checkout qty={qty} total={total} demo={Boolean(config?.demo)} close={() => setCheckout(false)} done={(b) => go(`/t/${b.token}`, b)} go={go} />}
+      {checkout && <Checkout qty={qty} total={total} charge={config?.charge || 'razorpay'} demo={Boolean(config?.demo)} close={() => setCheckout(false)} done={(b) => go(`/t/${b.token}`, b)} go={go} />}
     </>
   );
 }

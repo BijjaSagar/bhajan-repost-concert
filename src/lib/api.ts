@@ -1,6 +1,6 @@
 export interface Ticket { tier: 'gold' | 'silver'; no: number; code: string }
 export interface Booking { token: string; name: string; amount: number; tickets: Ticket[] }
-export interface Config { open: boolean; demo: boolean; soldOut: { gold: boolean; silver: boolean } }
+export interface Config { open: boolean; demo: boolean; charge: 'razorpay' | 'site'; soldOut: { gold: boolean; silver: boolean } }
 
 /** True only in the private design preview, which has no server behind it. */
 export const PREVIEW = import.meta.env.MODE === 'preview';
@@ -31,13 +31,13 @@ export interface OrderInput { gold: number; silver: number; name: string; phone:
 
 /** Create the order on the server, take the payment, and return the issued tickets. Null means the buyer closed the window. */
 export async function buy(input: OrderInput): Promise<Booking | null> {
-  const order = await api<{ orderId: string; amount: number; key: string; demo: boolean }>('order', input);
+  const order = await api<{ orderId: string; due: number; key: string; demo: boolean }>('order', input);
   if (order.demo) return api<Booking>('verify', { razorpay_order_id: order.orderId });
   await loadRazorpay();
   const paid = await new Promise<object | null>((done) => {
     const Rzp = (window as unknown as { Razorpay: new (o: object) => { open(): void } }).Razorpay;
     new Rzp({
-      key: order.key, order_id: order.orderId, amount: order.amount * 100, currency: 'INR',
+      key: order.key, order_id: order.orderId, amount: order.due, currency: 'INR',
       name: 'Bhajan Repost', description: '7 January 2027, Balaji Sarovar Lawn, Solapur', image: `${location.origin}/brand/logo-dark.svg`,
       prefill: { name: input.name, contact: `+91${input.phone.replace(/\D/g, '').slice(-10)}` }, theme: { color: '#2b0f45' },
       handler: done, modal: { ondismiss: () => done(null) },

@@ -9,6 +9,7 @@ const TEXT: Record<Policy, [string, string[]]> = {
   contact: ['Contact', [`${EVENT.nameLatin} is presented by ${EVENT.presenter}.`, `Call or WhatsApp ${EVENT.phone}.`, ...(EVENT.officeAddress ? [`Office: ${EVENT.officeAddress}`] : []), `Venue: ${EVENT.venue}.`]],
   terms: ['Terms', [
     `Each pass admits one person to ${EVENT.nameLatin} on ${EVENT.date}, ${EVENT.time}, at ${EVENT.venue}.`,
+    'If you pay online, the payment company’s charge is added to the pass price and shown before you pay. There is no such charge at our office.',
     'A pass is for a section, Gold or Silver. Seats inside a section are first come, first served.',
     'Each QR code is valid for one entry. Once it has been scanned, a copy of it will not be accepted.',
     `You can book up to ${MAX_PER_ORDER} passes in one booking.`,

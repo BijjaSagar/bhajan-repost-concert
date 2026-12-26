@@ -4,6 +4,8 @@ import type { Go } from '../App';
 
 export const asset = (f: string) => `${import.meta.env.BASE_URL}brand/${f}`;
 export const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`;
+/** Rupees with paise, for the payment charge. */
+export const exact = (n: number) => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 export type Tier = keyof typeof TIERS;
 
 /** The event's pattern strip, drawn as one repeating SVG tile so it stays sharp at any size. */
