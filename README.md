@@ -1,20 +1,28 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# भजन Repost: concert site and ticketing
 
-# Run and deploy your AI Studio app
+7 January 2027, 6:30 PM, Balaji Sarovar Lawn, Solapur. Site: https://bhajanrepost.in
 
-This contains everything you need to run your app locally.
+| What | Where |
+|---|---|
+| Event details, prices, capacity, seating plan | `shared/event.js` |
+| Page | `src/ui/Home.tsx`, styles in `src/style.css` |
+| Live 3D stage (Blender model, baked light, camera plan) | `src/stage/`, model source in `render/` (`bake.py`, then `pack.py`), output in `public/brand/stage/` |
+| Music: "No Copyright Devotional Music" by GNK No Copyright Background Music, credited in the footer | `public/brand/bhajan.mp3` |
+| Orders, payment checks, tickets, team tools | `api/_lib/core.js`, `api/_lib/store.js` |
+| Team page (counts, gate scan, office sale) | `/team` |
 
-View your app in AI Studio: https://ai.studio/apps/c5005005-0adb-4875-9e37-878b0acc96ab
+## Run locally
+`npm install`, copy `.env.example` to `.env.local`, then `npm run dev`. With `DEMO_PAYMENTS=1` no money moves. The team PIN is then `demo` unless you set one.
 
-## Run Locally
+## Go live
+1. **Vercel > Storage:** connect Upstash Redis (adds `KV_REST_API_URL` and `KV_REST_API_TOKEN`).
+2. **Razorpay:** complete KYC, turn on automatic capture, and add `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in Vercel.
+3. **Razorpay > Webhooks:** URL `https://bhajanrepost.in/api/webhook`, event `payment.captured`, a long secret. Put the same secret in `RAZORPAY_WEBHOOK_SECRET`.
+4. **Charge on the buyer:** ask Razorpay Support to activate the Convenience Fee Model, choose it in Settings > Fee Bearer, then set `ONLINE_CHARGE=razorpay`. If it is not activated in time, leave Razorpay on the normal model and set `ONLINE_CHARGE=site`. Never combine `site` with the Convenience Fee Model: the buyer would pay twice.
+5. Set `TEAM_PIN` (8+ characters), `CAP_GOLD`, `CAP_SILVER` (total) and `ONLINE_GOLD`, `ONLINE_SILVER` (website only).
+6. Optional Telegram alert for every booking: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+7. Approve the text in `src/ui/Policies.tsx`, fill `officeAddress`, set `POLICIES_APPROVED` to true.
+8. **Domain:** Vercel > Settings > Domains > add `bhajanrepost.in`, then copy the records it shows into GoDaddy DNS.
+9. Buy one real Silver pass, scan it, refund it.
 
-**Prerequisites:**  Node.js
-
-
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+Until steps 1, 2 and 4 are done online payment shows "Opens soon", only offline booking on WhatsApp works, and the site never makes a ticket. `SALES_OPEN=0` stops sales at once. Printed passes sold outside `/team` are not counted, so lower the caps by that number.

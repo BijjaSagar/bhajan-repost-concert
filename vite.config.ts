@@ -1,50 +1,36 @@
-import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
-import fs from 'fs';
-import path from 'path';
-import {defineConfig} from 'vite';
+import { defineConfig, loadEnv, type Plugin } from 'vite';
 
-export default defineConfig(() => {
+/** Runs the same /api functions during `npm run dev` that Vercel runs in production. */
+function localApi(): Plugin {
   return {
-    plugins: [
-      react(),
-      tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
-      {
-        name: 'copy-unbundled-src-assets',
-        apply: 'build',
-        closeBundle(error?: Error): void {
-          if (error) {
-            return;
-          }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
-          const distAssets = path.resolve(distDir, 'src/assets');
-          if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
-          }
-        },
-      },
-    ],
-    // Pre-bundle pre-installed React hook libraries at boot so lazy discovery
-    // with HMR disabled cannot split React across mismatched .vite/deps hashes.
-    optimizeDeps: {
-      include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
+    name: 'local-api',
+    configureServer(server) {
+      server.middlewares.use('/api', async (req, res) => {
+        const name = (req.url || '').split('?')[0].replace(/\W/g, '');
+        try {
+          const mod = await server.ssrLoadModule(`/api/${name}.js`);
+          const chunks: Buffer[] = [];
+          for await (const c of req) chunks.push(c as Buffer);
+          const out: Response = await mod[req.method!](new Request(`http://local/api${req.url}`, { method: req.method, headers: req.headers as Record<string, string>, body: req.method === 'GET' ? undefined : Buffer.concat(chunks) }));
+          res.statusCode = out.status;
+          out.headers.forEach((v, k) => res.setHeader(k, v));
+          res.end(await out.text());
+        } catch (e) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: String(e) }));
+        }
+      });
     },
-    resolve: {
-      dedupe: ['react', 'react-dom'],
-      alias: {
-        '@': path.resolve(__dirname, '.'),
-      },
-    },
-    server: {
-      // HMR is disabled in AI Studio via DISABLE_HMR env var.
-      // Do not modify—file watching is disabled to prevent flickering during agent edits.
-      hmr: process.env.DISABLE_HMR !== 'true',
-      // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
-      watch: process.env.DISABLE_HMR === 'true' ? null : {},
-    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  Object.assign(process.env, { ...loadEnv(mode, process.cwd(), ''), ...process.env });
+  return {
+    base: mode === 'preview' ? './' : '/',
+    plugins: [react(), localApi()],
+    // No source maps, always minified: the live site never serves the original source.
+    build: { sourcemap: false, minify: true, chunkSizeWarningLimit: 700 },
   };
 });
