@@ -1,6 +1,6 @@
 export interface Ticket { tier: 'gold' | 'silver'; no: number; code: string }
 export interface Booking { token: string; name: string; amount: number; tickets: Ticket[] }
-export interface Config { open: boolean; demo: boolean; charge: 'razorpay' | 'site'; soldOut: { gold: boolean; silver: boolean } }
+export interface Config { open: boolean; demo: boolean; charge: 'razorpay' | 'site'; soldOut: { gold: boolean; silver: boolean }; office: { gold: boolean; silver: boolean } }
 
 /** True only in the private design preview, which has no server behind it. */
 export const PREVIEW = import.meta.env.MODE === 'preview';

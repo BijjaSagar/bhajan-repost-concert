@@ -29,6 +29,7 @@ export function Home({ go }: { go: Go }) {
 
   const count = qty.gold + qty.silver;
   const total = qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price;
+  const soldText = (t: Tier) => (config?.office[t] ? 'Sold out online' : 'Sold out');
   const change = (t: Tier, n: number) => {
     setQty((q) => ({ ...q, [t]: Math.max(0, n) }));
     setNudge(false);
@@ -65,7 +66,7 @@ export function Home({ go }: { go: Go }) {
             return (
               <div key={t} className={`tier ${t}`}>
                 <h2>{T.name}</h2>
-                <p>{T.access}<strong>{out ? 'Sold out' : rupees(T.price)}</strong></p>
+                <p>{T.access}<strong>{out ? soldText(t) : rupees(T.price)}</strong></p>
                 <Stepper label={T.name} value={qty[t]} set={(n) => change(t, n)} max={MAX_PER_ORDER - count} disabled={out} />
               </div>
             );
@@ -112,7 +113,7 @@ export function Home({ go }: { go: Go }) {
                 <h3>{T.name}</h3>
                 <p className="access">{T.access}</p>
                 <ul><li>{T.seat}</li><li>{T.gate}</li><li>{T.id === 'gold' ? 'Closest to the stage' : 'Facing the stage and LED screens'}</li></ul>
-                <button type="button" onClick={() => addFromBelow(t)} disabled={config?.soldOut[t]}>{config?.soldOut[t] ? 'Sold out' : `Add ${T.name} pass, ${rupees(T.price)}`}</button>
+                <button type="button" onClick={() => addFromBelow(t)} disabled={config?.soldOut[t]}>{config?.soldOut[t] ? soldText(t) : `Add ${T.name} pass, ${rupees(T.price)}`}</button>
               </article>
             );
           })}

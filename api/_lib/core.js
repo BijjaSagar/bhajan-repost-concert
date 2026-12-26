@@ -15,6 +15,8 @@ const duePaise = (order) => order.due ?? paise(order.amount);
 const paidEnough = (p, order) => p.currency === 'INR' && p.amount >= duePaise(order);
 const salesOpen = () => env.SALES_OPEN !== '0' && (demo || Boolean(keys.id && keys.secret && hasStore && chargeMode));
 const caps = () => ({ gold: Number(env.CAP_GOLD || TIERS.gold.capacity), silver: Number(env.CAP_SILVER || TIERS.silver.capacity) });
+/** The most the website may sell. Office sales do not use this up. */
+const webCaps = () => ({ gold: Number(env.ONLINE_GOLD || TIERS.gold.online), silver: Number(env.ONLINE_SILVER || TIERS.silver.online) });
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
 const fail = (status, message) => json({ error: message }, status);
@@ -89,9 +91,10 @@ const publicBooking = (b) => ({ token: b.token, name: b.name, tickets: b.tickets
 
 /* ------------------------------ public ------------------------------ */
 export const config = safe(async () => {
-  const sold = hasStore || !onVercel ? await store.sold() : { gold: 0, silver: 0 };
-  const c = caps();
-  return json({ open: salesOpen(), demo, charge: chargeMode || 'razorpay', soldOut: { gold: sold.gold >= c.gold, silver: sold.silver >= c.silver } });
+  const none = { gold: 0, silver: 0 };
+  const [sold, web] = hasStore || !onVercel ? await Promise.all([store.sold(), store.web()]) : [none, none];
+  const c = caps(), w = webCaps(), full = { gold: sold.gold >= c.gold, silver: sold.silver >= c.silver };
+  return json({ open: salesOpen(), demo, charge: chargeMode || 'razorpay', soldOut: { gold: full.gold || web.gold >= w.gold, silver: full.silver || web.silver >= w.silver }, office: { gold: !full.gold, silver: !full.silver } });
 });
 
 export const createOrder = safe(async (req) => {
@@ -105,8 +108,8 @@ export const createOrder = safe(async (req) => {
     amount: order.due, currency: 'INR', receipt: `br_${Date.now()}`,
     notes: { name: order.name, phone: order.phone, gold: order.qty.gold, silver: order.qty.silver },
   })).id;
-  const held = await store.reserve(id, order, caps(), Date.now());
-  if (held !== 'ok') return fail(409, `Not enough ${TIERS[held].name} passes left for this order. Reduce the quantity or choose the other section.`);
+  const held = await store.reserve(id, order, caps(), Date.now(), webCaps());
+  if (held !== 'ok') return fail(409, `Not enough ${TIERS[held].name} passes left online for this order. Reduce the quantity, choose the other section, or call ${EVENT.phone}.`);
   return json({ orderId: id, amount: order.amount, due: order.due, key: keys.id, demo });
 });
 
@@ -176,6 +179,6 @@ export const team = safe(async (req) => {
     if (!(await store.booking(String(b.token)))) return fail(404, 'Booking not found.');
     await store.collect(String(b.token), b.value ? Date.now() : 0);
   }
-  const [sold, bookings, entered] = await Promise.all([store.sold(), store.bookings(), store.entered()]);
-  return json({ sold, caps: caps(), entered, bookings });
+  const [sold, web, bookings, entered] = await Promise.all([store.sold(), store.web(), store.bookings(), store.entered()]);
+  return json({ sold, caps: caps(), web, webCaps: webCaps(), entered, bookings });
 });

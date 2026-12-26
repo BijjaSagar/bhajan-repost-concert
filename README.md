@@ -19,7 +19,7 @@
 2. **Razorpay:** complete KYC, turn on automatic capture, and add `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET` in Vercel.
 3. **Razorpay > Webhooks:** URL `https://bhajanrepost.in/api/webhook`, event `payment.captured`, a long secret. Put the same secret in `RAZORPAY_WEBHOOK_SECRET`.
 4. **Charge on the buyer:** ask Razorpay Support to activate the Convenience Fee Model, choose it in Settings > Fee Bearer, then set `ONLINE_CHARGE=razorpay`. If it is not activated in time, leave Razorpay on the normal model and set `ONLINE_CHARGE=site`. Never combine `site` with the Convenience Fee Model: the buyer would pay twice.
-5. Set `TEAM_PIN` (8+ characters), `CAP_GOLD`, `CAP_SILVER`.
+5. Set `TEAM_PIN` (8+ characters), `CAP_GOLD`, `CAP_SILVER` (total) and `ONLINE_GOLD`, `ONLINE_SILVER` (website only).
 6. Optional Telegram alert for every booking: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 7. Approve the text in `src/ui/Policies.tsx`, fill `officeAddress`, set `POLICIES_APPROVED` to true.
 8. **Domain:** Vercel > Settings > Domains > add `bhajanrepost.in`, then copy the records it shows into GoDaddy DNS.

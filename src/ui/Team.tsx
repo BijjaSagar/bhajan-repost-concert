@@ -5,7 +5,7 @@ import { api, PREVIEW, type Booking } from '../lib/api';
 import { rupees } from './bits';
 
 type Row = Booking & { at: number; phone: string; via: string; ref?: string; collected: number | null };
-interface Data { sold: Record<'gold' | 'silver', number>; caps: Record<'gold' | 'silver', number>; entered: number; bookings: Row[] }
+interface Data { sold: Record<'gold' | 'silver', number>; caps: Record<'gold' | 'silver', number>; web: Record<'gold' | 'silver', number>; webCaps: Record<'gold' | 'silver', number>; entered: number; bookings: Row[] }
 interface Scan { result: 'ok' | 'used' | 'invalid'; code: string; at?: number; tier?: 'gold' | 'silver'; name?: string; entered?: number }
 const when = (t: number) => new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const cell = (v: unknown) => { const s = String(v ?? ''); return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
@@ -37,7 +37,7 @@ export default function Team({ go }: { go: Go }) {
     <main className="team">
       <header><h1>Passes sold</h1><button type="button" className="plain" onClick={() => go('/')}>Concert page</button></header>
       <div className="counts">
-        {(['gold', 'silver'] as const).map((t) => <div key={t} className={t}><h2>{TIERS[t].name}</h2><p><strong>{data.sold[t]}</strong> of {data.caps[t]}</p><progress max={data.caps[t]} value={data.sold[t]} aria-label={`${TIERS[t].name} sold`} /></div>)}
+        {(['gold', 'silver'] as const).map((t) => <div key={t} className={t}><h2>{TIERS[t].name}</h2><p><strong>{data.sold[t]}</strong> of {data.caps[t]}</p><small>Online: {data.web[t]} of {data.webCaps[t]}</small><progress max={data.caps[t]} value={data.sold[t]} aria-label={`${TIERS[t].name} sold`} /></div>)}
         <div><h2>Collected</h2><p><strong>{rupees(data.bookings.reduce((a, b) => a + b.amount, 0))}</strong></p></div>
         <div><h2>Entered</h2><p><strong>{data.entered}</strong> of {data.sold.gold + data.sold.silver}</p></div>
       </div>
