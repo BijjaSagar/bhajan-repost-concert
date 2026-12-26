@@ -2,15 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { EVENT, MAX_PER_ORDER, TIERS } from '../../shared/event.js';
 import type { Go } from '../App';
 import { api, type Config } from '../lib/api';
-import type { BhajanBeat } from '../audio/BhajanBeat';
-import type { View } from '../three/ConcertScene';
 import { asset, rupees, Stepper, Strip, type Tier } from './bits';
 import { Checkout } from './Checkout';
 import { SeatPlan } from './SeatPlan';
 import { Stage } from './Stage';
 import { Footer } from './Footer';
-
-const VIEWS: [View, string][] = [['lawn', 'Concert'], ['gold', 'From Gold'], ['silver', 'From Silver'], ['plan', 'Full layout']];
 
 const FAQ: [string, string][] = [
   ['Can I choose my seat?', 'You choose the section, not the seat. Inside your section, seating is first come, first served, so come early for the front rows.'],
@@ -22,27 +18,26 @@ const FAQ: [string, string][] = [
 
 export function Home({ go }: { go: Go }) {
   const [qty, setQty] = useState({ gold: 0, silver: 0 });
-  const [view, setView] = useState<View>('lawn');
   const [config, setConfig] = useState<Config | null>(null);
   const [checkout, setCheckout] = useState(false);
   const [nudge, setNudge] = useState(false);
-  const [music, setMusic] = useState<BhajanBeat | null>(null);
-  const beat = useRef<BhajanBeat | null>(null);
+  const [music, setMusic] = useState(false);
+  const [restart, setRestart] = useState(0);
+  const song = useRef<HTMLAudioElement | null>(null);
   useEffect(() => { api<Config>('config').then(setConfig).catch(() => setConfig(null)); }, []);
-  useEffect(() => () => beat.current?.dispose(), []);
+  useEffect(() => () => song.current?.pause(), []);
 
   const count = qty.gold + qty.silver;
   const total = qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price;
   const change = (t: Tier, n: number) => {
     setQty((q) => ({ ...q, [t]: Math.max(0, n) }));
     setNudge(false);
-    if (n > qty[t]) setView(t);
   };
   const toggleMusic = async () => {
-    if (music) { music.stop(); setMusic(null); return; }
-    beat.current ??= new (await import('../audio/BhajanBeat')).BhajanBeat();
-    await beat.current.start();
-    setMusic(beat.current);
+    if (music) { song.current?.pause(); setMusic(false); return; }
+    if (!song.current) { song.current = new Audio(asset('bhajan.mp3')); song.current.loop = true; }
+    song.current.currentTime = 0;
+    try { await song.current.play(); setRestart((n) => n + 1); setMusic(true); } catch { setMusic(false); }
   };
   const addFromBelow = (t: Tier) => {
     if (count < MAX_PER_ORDER) change(t, qty[t] + 1);
@@ -52,7 +47,7 @@ export function Home({ go }: { go: Go }) {
   return (
     <>
       <header className="hero">
-        <Stage view={view} music={music} />
+        <Stage restart={restart} />
         <div className="title">
           <p>{EVENT.presenter} presents</p>
           <h1><img src={asset('logo.svg')} width="2068" height="1120" alt="भजन Repost (Bhajan Repost)" /></h1>
@@ -61,12 +56,9 @@ export function Home({ go }: { go: Go }) {
             <div><dt>Venue</dt><dd>{EVENT.venue}</dd></div>
           </dl>
         </div>
-        <button type="button" className="sound" onClick={toggleMusic} aria-pressed={Boolean(music)} aria-label={music ? 'Stop the music' : 'Play music'}>
+        <button type="button" className="sound" onClick={toggleMusic} aria-pressed={music} aria-label={music ? 'Stop the music' : 'Play music'}>
           <span aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>{music ? 'Stop music' : 'Play music'}
         </button>
-        <div className="views" role="group" aria-label="Look at the concert from">
-          {VIEWS.map(([v, label]) => <button key={v} type="button" aria-pressed={view === v} onClick={() => setView(v)}>{label}</button>)}
-        </div>
         <section className="book" id="book" aria-label="Book passes">
           {(['gold', 'silver'] as const).map((t) => {
             const T = TIERS[t], out = config?.soldOut[t];
@@ -89,6 +81,15 @@ export function Home({ go }: { go: Go }) {
       <Strip />
 
       <main>
+        <section className="sponsors">
+          <h2>Main sponsors</h2>
+          <div className="big"><img src={asset('yash.webp')} width="640" height="266" alt="Suyash Khanapure's Yash Developers" /><img src={asset('sarovar.webp')} width="640" height="340" alt="Balaji Sarovar Premiere, Solapur, a Sarovar hotel" /></div>
+          <h2>Powered by</h2>
+          <div className="small">
+            {[['uddyam', 'Uddyam Incubation Centre'], ['udyogvardhini', 'Udyogvardhini, Solapur'], ['prabhav', 'Prabhav'], ['swavalambi', 'Swavalambi Bharat Abhiyan'], ['shiksha', 'Shiksha Sanskriti Utthan Nyas'], ['savishkar', 'Savishkar'], ['bakle', 'Govind Bakle, Bakle NX Cutpiece and Readymade']].map(([f, alt]) => <img key={f} src={asset(`${f}.webp`)} loading="lazy" alt={alt} />)}
+          </div>
+        </section>
+
         <section className="about">
           <div>
             <h2>भजन तेच. Generation नवी.</h2>
@@ -130,14 +131,6 @@ export function Home({ go }: { go: Go }) {
           <div>{FAQ.map(([q, a]) => <details key={q}><summary>{q}</summary><p>{a}</p></details>)}</div>
         </section>
 
-        <section className="sponsors">
-          <h2>Main sponsors</h2>
-          <div className="big"><img src={asset('yash.webp')} width="290" height="145" loading="lazy" alt="Suyash Khanapure's Yash Developers" /><img src={asset('sarovar.webp')} width="315" height="180" loading="lazy" alt="Balaji Sarovar Premiere, Solapur" /></div>
-          <h2>Powered by</h2>
-          <div className="small">
-            {[['uddyam', 'Uddyam Incubation Centre'], ['udyogvardhini', 'Udyogvardhini, Solapur'], ['prabhav', 'Prabhav'], ['swavalambi', 'Swavalambi Bharat Abhiyan'], ['shiksha', 'Shiksha Sanskriti Utthan Nyas'], ['savishkar', 'Savishkar']].map(([f, alt]) => <img key={f} src={asset(`${f}.webp`)} loading="lazy" alt={alt} />)}
-          </div>
-        </section>
       </main>
       <Footer go={go} />
       {checkout && <Checkout qty={qty} total={total} demo={Boolean(config?.demo)} close={() => setCheckout(false)} done={(b) => go(`/t/${b.token}`, b)} go={go} />}

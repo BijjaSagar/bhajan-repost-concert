@@ -10,6 +10,7 @@ export const Footer = ({ go }: { go: Go }) => (
       <p>{EVENT.date}, {EVENT.time}<br />{EVENT.venue}</p>
       <p>Call or WhatsApp<br /><a href={`https://wa.me/${EVENT.phoneRaw}`}>{EVENT.phone}</a></p>
       <nav aria-label="Policies"><A to="/contact" go={go}>Contact</A><A to="/terms" go={go}>Terms</A><A to="/refunds" go={go}>Refunds</A><A to="/privacy" go={go}>Privacy</A></nav>
+      <p className="credit">Music: <a href="https://www.youtube.com/watch?v=D42qoylG4i0">GNK No Copyright Background Music</a></p>
     </div>
   </footer>
 );

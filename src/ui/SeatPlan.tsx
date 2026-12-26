@@ -1,6 +1,6 @@
-import { AISLE, CHAIR_W, chairRowZ, GOLD_END, SIDE, SILVER_END, SILVER_START, SOFA_W, sofas } from '../three/plan';
+import { AISLE, CHAIR_W, chairRowZ, GOLD_END, SIDE, SILVER_END, SILVER_START, SOFA_W, sofas } from '../lib/plan';
 
-/** The venue plan, drawn to the same measurements as the 3D lawn. */
+/** The venue plan, drawn to the same measurements as the layout drawing. */
 export function SeatPlan() {
   const w = SIDE * 2 + 13.5, top = -8, h = SILVER_END + 2.5 - top, mid = (GOLD_END + SILVER_START) / 2;
   return (
