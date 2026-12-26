@@ -24,10 +24,10 @@ export const PLAN = {
   chairsPerSide: 24,
 };
 
-/** `capacity` can be overridden on the server with CAP_GOLD / CAP_SILVER. */
+/** 1000 passes on sale: 300 Gold and 700 Silver. The 100 reserved VIP guest seats are not sold here. `capacity` can be overridden on the server with CAP_GOLD / CAP_SILVER. */
 export const TIERS = {
-  gold: { id: 'gold', name: 'Gold', access: 'VIP Access', price: 999, seat: 'Sofa seating at the front', gate: 'VIP entrance', capacity: 192, prefix: 'BR-G' },
-  silver: { id: 'silver', name: 'Silver', access: 'General Access', price: 499, seat: 'Chair seating behind Gold', gate: 'Main entrance', capacity: 1248, prefix: 'BR-S' },
+  gold: { id: 'gold', name: 'Gold', access: 'VIP Access', price: 999, seat: 'Sofa seating at the front', gate: 'VIP entrance', capacity: 300, prefix: 'BR-G' },
+  silver: { id: 'silver', name: 'Silver', access: 'General Access', price: 499, seat: 'Chair seating behind Gold', gate: 'Main entrance', capacity: 700, prefix: 'BR-S' },
 };
 
 export const MAX_PER_ORDER = 10;
