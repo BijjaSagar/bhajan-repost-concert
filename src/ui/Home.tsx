@@ -16,7 +16,7 @@ const FAQ: [string, string][] = [
   ['I paid but did not get a ticket.', `Call ${EVENT.phone} with your payment ID from the UPI app or SMS. We can find your booking with it.`],
 ];
 
-/** Set when the visitor stops the music, so it stays off for the rest of the visit. */
+/** Set when the visitor pauses the music, so it stays off for the rest of the visit. */
 let stopped = false;
 
 export function Home({ go }: { go: Go }) {
@@ -45,7 +45,6 @@ export function Home({ go }: { go: Go }) {
   const toggleMusic = () => {
     stopped = music;
     if (music) { song.current?.pause(); setMusic(false); return; }
-    if (song.current) song.current.currentTime = 0;
     start();
   };
   // Play as soon as the site opens. Most browsers block sound until the visitor
@@ -80,9 +79,12 @@ export function Home({ go }: { go: Go }) {
             <div><dt>Venue</dt><dd>{EVENT.venue}</dd></div>
           </dl>
         </div>
-        <button type="button" className="sound" onClick={toggleMusic} aria-pressed={music} aria-label={music ? 'Stop the music' : 'Play music'}>
-          <span aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>{music ? 'Stop music' : 'Play music'}
-        </button>
+        {/* No button until the music has started: the first tap anywhere starts it. */}
+        {(music || stopped) && (
+          <button type="button" className="sound" onClick={toggleMusic} aria-pressed={music}>
+            <span aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>{music ? 'Pause music' : 'Play music'}
+          </button>
+        )}
         <section className="book" id="book" aria-label="Book passes">
           {(['gold', 'silver'] as const).map((t) => {
             const T = TIERS[t], out = gone(t);
