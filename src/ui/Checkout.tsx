@@ -23,7 +23,21 @@ export function Checkout({ qty, total, config, close, done, go }: Props) {
     if (name.length < 2) return setError('Enter your name.');
     if (!/^[6-9]\d{9}$/.test(phone)) return setError('Enter a 10-digit mobile number.');
     if (way === 'offline') {
-      const text = [`I want to book ${EVENT.nameLatin} passes and pay offline.`, `Name: ${name}`, `Mobile: ${phone}`, ...chosen.map((t) => `${TIERS[t].name}: ${qty[t]}`), `Total: ${rupees(total)}`].join('\n');
+      const text = [
+        `Namaskar! 🙏 I want to book passes for *${EVENT.name} (${EVENT.nameLatin})* and pay offline.`,
+        '',
+        `📅 ${EVENT.day}, ${EVENT.date}, ${EVENT.time}`,
+        `📍 ${EVENT.venue}`,
+        '',
+        '*My booking*',
+        ...chosen.map((t) => `• ${TIERS[t].name} (${TIERS[t].access}): ${qty[t]} × ${rupees(TIERS[t].price)} = ${rupees(qty[t] * TIERS[t].price)}`),
+        `*Total: ${rupees(total)}*`,
+        '',
+        `Name: ${name}`,
+        `Mobile: ${phone}`,
+        '',
+        'Please tell me where to pay and confirm my passes. Thank you!',
+      ].join('\n');
       const url = `https://wa.me/${EVENT.phoneRaw}?text=${encodeURIComponent(text)}`;
       window.open(url, '_blank', 'noopener');
       return setSent(url);
