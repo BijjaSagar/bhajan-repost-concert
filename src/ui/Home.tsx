@@ -18,6 +18,8 @@ const FAQ: [string, string][] = [
 
 /** Set when the visitor pauses the music, so it stays off for the rest of the visit. */
 let stopped = false;
+/** The welcome screen is shown once per visit, not again when coming back from another page. */
+let entered = false;
 
 export function Home({ go }: { go: Go }) {
   const [qty, setQty] = useState({ gold: 0, silver: 0 });
@@ -26,6 +28,8 @@ export function Home({ go }: { go: Go }) {
   const [nudge, setNudge] = useState(false);
   const [music, setMusic] = useState(false);
   const song = useRef<HTMLAudioElement | null>(null);
+  const [welcome, setWelcome] = useState(!entered);
+  const dialog = useRef<HTMLDialogElement>(null);
   const playing = useCallback(() => song.current, []);
   useEffect(() => { api<Config>('config').then(setConfig).catch(() => setConfig(null)); }, []);
   useEffect(() => () => song.current?.pause(), []);
@@ -47,21 +51,15 @@ export function Home({ go }: { go: Go }) {
     if (music) { song.current?.pause(); setMusic(false); return; }
     start();
   };
-  // Play as soon as the site opens. Most browsers block sound until the visitor
-  // touches the page, so when blocked, start on the first tap, click or key press.
-  useEffect(() => {
-    if (stopped) return;
-    const events = ['pointerup', 'touchend', 'click', 'keydown'];
-    const off = () => events.forEach((e) => window.removeEventListener(e, first, true));
-    const first = async (e: Event) => {
-      // The music button handles its own clicks.
-      if (stopped || (e.target as Element).closest?.('.sound')) return;
-      if (await start()) off();
-    };
-    events.forEach((e) => window.addEventListener(e, first, true));
-    start().then((ok) => { if (ok) off(); });
-    return off;
-  }, [start]);
+  // Play as soon as the site opens where the browser allows it. Where sound is
+  // blocked, the Enter button on the welcome screen starts it.
+  useEffect(() => { if (!stopped) start(); }, [start]);
+  useEffect(() => { if (welcome && !dialog.current?.open) dialog.current?.showModal(); }, [welcome]);
+  const enter = () => {
+    entered = true;
+    setWelcome(false);
+    if (!music) start();
+  };
   const addFromBelow = (t: Tier) => {
     if (count < MAX_PER_ORDER) change(t, qty[t] + 1);
     document.getElementById('book')?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -69,6 +67,14 @@ export function Home({ go }: { go: Go }) {
 
   return (
     <>
+      {welcome && (
+        <dialog className="welcome" ref={dialog} onCancel={(e) => e.preventDefault()} aria-label="Welcome to Bhajan Repost">
+          <p>{EVENT.presenter} presents</p>
+          <img src={asset('logo.svg')} width="2068" height="1120" alt="भजन Repost (Bhajan Repost)" />
+          <p><strong>7 January, 6:30 PM</strong><br />{EVENT.venue}</p>
+          <button type="button" className="cta" onClick={enter} autoFocus>Enter</button>
+        </dialog>
+      )}
       <header className="hero">
         <Stage song={playing} />
         <div className="title">
@@ -79,7 +85,6 @@ export function Home({ go }: { go: Go }) {
             <div><dt>Venue</dt><dd>{EVENT.venue}</dd></div>
           </dl>
         </div>
-        {/* No button until the music has started: the first tap anywhere starts it. */}
         {(music || stopped) && (
           <button type="button" className="sound" onClick={toggleMusic} aria-pressed={music}>
             <span aria-hidden="true">{[0, 1, 2, 3, 4].map((i) => <i key={i} />)}</span>{music ? 'Pause music' : 'Play music'}
