@@ -73,6 +73,11 @@ export function Home({ go }: { go: Go }) {
           <img src={asset('logo.svg')} width="2068" height="1120" alt="भजन Repost (Bhajan Repost)" />
           <p><strong>7 January, 6:30 PM</strong><br />{EVENT.venue}</p>
           <button type="button" className="cta" onClick={enter} autoFocus>Enter</button>
+          <div className="backers">
+            <p>Main sponsors</p>
+            <img src={asset('yash.webp')} width="640" height="266" alt="Suyash Khanapure's Yash Developers" />
+            <img src={asset('sarovar.webp')} width="640" height="340" alt="Balaji Sarovar Premiere, Solapur" />
+          </div>
         </dialog>
       )}
       <header className="hero">
