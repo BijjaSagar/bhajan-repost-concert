@@ -47,7 +47,9 @@ function readOrder(body) {
   if (qty.gold + qty.silver > MAX_PER_ORDER) return { error: `You can book up to ${MAX_PER_ORDER} passes at a time.` };
   if (name.length < 2) return { error: 'Enter your name.' };
   if (!/^[6-9]\d{9}$/.test(phone)) return { error: 'Enter a 10-digit mobile number.' };
-  return { qty, name, phone, amount: qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price, at: Date.now() };
+  const email = String(body?.email || '').trim();
+  if (email && !(email.length <= 100 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) return { error: 'Check your email address, or leave it empty.' };
+  return { qty, name, phone, email, amount: qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price, at: Date.now() };
 }
 
 const razorpay = async (path, body) => {
@@ -64,12 +66,38 @@ const razorpay = async (path, body) => {
 async function issue(orderId, order, via, ref) {
   const booking = {
     token: crypto.randomBytes(16).toString('base64url'),
-    at: Date.now(), name: order.name, phone: order.phone, qty: order.qty, amount: order.amount, via, ref,
+    at: Date.now(), name: order.name, phone: order.phone, email: order.email, qty: order.qty, amount: order.amount, via, ref,
     tickets: ['gold', 'silver'].flatMap((tier) => Array.from({ length: order.qty[tier] }, () => ({ tier, key: randomKey(6) }))),
   };
   const out = await store.issue(orderId, booking);
-  if (out.fresh) await notify(await store.booking(out.token));
+  if (out.fresh) {
+    const made = await store.booking(out.token);
+    await Promise.all([notify(made), mailTicket(made)]);
+  }
   return out.token;
+}
+
+const mailOn = () => Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
+
+/** Emails the ticket link to a buyer who gave an address. */
+async function mailTicket(b) {
+  if (!b.email || !mailOn()) return;
+  const text = [
+    `Namaskar ${b.name},`, '',
+    `Your ${b.tickets.length > 1 ? 'passes' : 'pass'} for ${EVENT.name} (${EVENT.nameLatin}) ${b.tickets.length > 1 ? 'are' : 'is'} confirmed.`,
+    `${EVENT.day}, ${EVENT.date}, ${EVENT.time}`, EVENT.venue, '',
+    'Open your ticket with the QR code here:', `${EVENT.site}/t/${b.token}`, '',
+    'Keep this link private. Anyone who has it can use your QR codes.', `Questions: ${EVENT.phone}`,
+  ].join('\n');
+  try {
+    const r = await fetch('https://api.resend.com/emails', {
+      method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ from: env.EMAIL_FROM, to: [b.email], subject: `Your ticket: ${EVENT.nameLatin}, ${EVENT.date}`, text }), signal: AbortSignal.timeout(4000),
+    });
+    if (!r.ok) console.error('email', r.status);
+  } catch (e) {
+    console.error('email', e.message); // a failed email must never block a ticket
+  }
 }
 
 async function notify(b) {
@@ -94,7 +122,7 @@ export const config = safe(async () => {
   const none = { gold: 0, silver: 0 };
   const [sold, web] = hasStore || !onVercel ? await Promise.all([store.sold(), store.web()]) : [none, none];
   const c = caps(), w = webCaps(), full = { gold: sold.gold >= c.gold, silver: sold.silver >= c.silver };
-  return json({ open: salesOpen(), demo, charge: chargeMode || 'razorpay', soldOut: { gold: full.gold || web.gold >= w.gold, silver: full.silver || web.silver >= w.silver }, office: { gold: !full.gold, silver: !full.silver } });
+  return json({ open: salesOpen(), email: mailOn(), demo, charge: chargeMode || 'razorpay', soldOut: { gold: full.gold || web.gold >= w.gold, silver: full.silver || web.silver >= w.silver }, office: { gold: !full.gold, silver: !full.silver } });
 });
 
 export const createOrder = safe(async (req) => {

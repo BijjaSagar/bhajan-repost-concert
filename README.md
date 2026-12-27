@@ -21,6 +21,7 @@
 4. **Charge on the buyer:** ask Razorpay Support to activate the Convenience Fee Model, choose it in Settings > Fee Bearer, then set `ONLINE_CHARGE=razorpay`. If it is not activated in time, leave Razorpay on the normal model and set `ONLINE_CHARGE=site`. Never combine `site` with the Convenience Fee Model: the buyer would pay twice.
 5. Set `TEAM_PIN` (8+ characters), `CAP_GOLD`, `CAP_SILVER` (total) and `ONLINE_GOLD`, `ONLINE_SILVER` (website only).
 6. Optional Telegram alert for every booking: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
+   Optional ticket email: create a resend.com account, verify `bhajanrepost.in` there, then set `RESEND_API_KEY` and `EMAIL_FROM` in Vercel.
 7. Approve the text in `src/ui/Policies.tsx`, fill `officeAddress`, set `POLICIES_APPROVED` to true.
 8. **Domain:** Vercel > Settings > Domains > add `bhajanrepost.in`, then copy the records it shows into GoDaddy DNS.
 9. Buy one real Silver pass, scan it, refund it.
