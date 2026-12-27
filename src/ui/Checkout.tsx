@@ -24,10 +24,10 @@ export function Checkout({ qty, total, config, close, done, go }: Props) {
     if (!/^[6-9]\d{9}$/.test(phone)) return setError('Enter a 10-digit mobile number.');
     if (way === 'offline') {
       const text = [
-        `Namaskar! 🙏 I want to book passes for *${EVENT.name} (${EVENT.nameLatin})* and pay offline.`,
+        `Namaskar! I want to book passes for *${EVENT.name} (${EVENT.nameLatin})* and pay offline.`,
         '',
-        `📅 ${EVENT.day}, ${EVENT.date}, ${EVENT.time}`,
-        `📍 ${EVENT.venue}`,
+        `Date: ${EVENT.day}, ${EVENT.date}, ${EVENT.time}`,
+        `Venue: ${EVENT.venue}`,
         '',
         '*My booking*',
         ...chosen.map((t) => `• ${TIERS[t].name} (${TIERS[t].access}): ${qty[t]} × ${rupees(TIERS[t].price)} = ${rupees(qty[t] * TIERS[t].price)}`),
