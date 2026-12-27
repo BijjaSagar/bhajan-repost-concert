@@ -11,7 +11,7 @@ export const EVENT = {
   venue: 'Balaji Sarovar Lawn, Solapur',
   phone: '+91 84211 37765',
   phoneRaw: '918421137765',
-  site: 'https://bhajanrepost.vercel.app',
+  site: 'https://www.bhajanrepost.in',
   /** Office address for collecting printed passes. Shown only once filled in. */
   officeAddress: '',
 };
