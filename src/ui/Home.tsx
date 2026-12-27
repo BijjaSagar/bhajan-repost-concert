@@ -16,6 +16,9 @@ const FAQ: [string, string][] = [
   ['I paid but did not get a ticket.', `Call ${EVENT.phone} with your payment ID from the UPI app or SMS. We can find your booking with it.`],
 ];
 
+/** Set when the visitor stops the music, so it stays off for the rest of the visit. */
+let stopped = false;
+
 export function Home({ go }: { go: Go }) {
   const [qty, setQty] = useState({ gold: 0, silver: 0 });
   const [config, setConfig] = useState<Config | null>(null);
@@ -35,12 +38,31 @@ export function Home({ go }: { go: Go }) {
     setQty((q) => ({ ...q, [t]: Math.max(0, n) }));
     setNudge(false);
   };
-  const toggleMusic = async () => {
-    if (music) { song.current?.pause(); setMusic(false); return; }
+  const start = useCallback(async () => {
     if (!song.current) { song.current = new Audio(asset('bhajan.mp3')); song.current.loop = true; }
-    song.current.currentTime = 0;
-    try { await song.current.play(); setMusic(true); } catch { setMusic(false); }
+    try { await song.current.play(); setMusic(true); return true; } catch { setMusic(false); return false; }
+  }, []);
+  const toggleMusic = () => {
+    stopped = music;
+    if (music) { song.current?.pause(); setMusic(false); return; }
+    if (song.current) song.current.currentTime = 0;
+    start();
   };
+  // Play as soon as the site opens. Most browsers block sound until the visitor
+  // touches the page, so when blocked, start on the first tap, click or key press.
+  useEffect(() => {
+    if (stopped) return;
+    const events = ['pointerup', 'touchend', 'click', 'keydown'];
+    const off = () => events.forEach((e) => window.removeEventListener(e, first, true));
+    const first = async (e: Event) => {
+      // The music button handles its own clicks.
+      if (stopped || (e.target as Element).closest?.('.sound')) return;
+      if (await start()) off();
+    };
+    events.forEach((e) => window.addEventListener(e, first, true));
+    start().then((ok) => { if (ok) off(); });
+    return off;
+  }, [start]);
   const addFromBelow = (t: Tier) => {
     if (count < MAX_PER_ORDER) change(t, qty[t] + 1);
     document.getElementById('book')?.scrollIntoView({ behavior: 'smooth', block: 'end' });
