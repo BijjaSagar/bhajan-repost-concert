@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:mobile_scanner/mobile_scanner.dart';
 
@@ -16,7 +17,28 @@ const red = Color(0xFFB3261E);
 
 typedef ScannerBuilder = Widget Function(void Function(String code) onCode);
 
-void main() => runApp(GateApp(client: http.Client()));
+const _storage = FlutterSecureStorage();
+const _sessionKey = 'session';
+
+/// Storage trouble only means typing the PIN again, never a stuck app.
+Future<String?> _readSession() async {
+  try {
+    return await _storage.read(key: _sessionKey);
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> _writeSession(String? session) async {
+  try {
+    await _storage.write(key: _sessionKey, value: session);
+  } catch (_) {}
+}
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  runApp(GateApp(client: http.Client(), session: await _readSession()));
+}
 
 Widget cameraScanner(void Function(String code) onCode) => MobileScanner(
       onDetect: (capture) {
@@ -33,8 +55,9 @@ Widget cameraScanner(void Function(String code) onCode) => MobileScanner(
     );
 
 class GateApp extends StatelessWidget {
-  const GateApp({super.key, required this.client, this.scanner = cameraScanner});
+  const GateApp({super.key, required this.client, this.scanner = cameraScanner, this.session});
   final http.Client client;
+  final String? session; // saved by an earlier sign-in
   final ScannerBuilder scanner;
 
   @override
@@ -59,7 +82,9 @@ class GateApp extends StatelessWidget {
             ),
           ),
         ),
-        home: PinScreen(client: client, scanner: scanner),
+        home: session == null
+            ? PinScreen(client: client, scanner: scanner)
+            : GateScreen(api: GateApi(client, session!), scanner: scanner),
       );
 }
 
@@ -83,10 +108,11 @@ class _PinScreenState extends State<PinScreen> {
       _busy = true;
       _error = null;
     });
-    final api = GateApi(widget.client, _pin.text);
     try {
-      await api.verifyPin();
+      final session = await GateApi(widget.client, _pin.text).login();
+      await _writeSession(session);
       if (!mounted) return;
+      final api = GateApi(widget.client, session);
       await Navigator.of(context).pushReplacement(
           MaterialPageRoute<void>(builder: (_) => GateScreen(api: api, scanner: widget.scanner)));
     } on ApiError catch (e) {
@@ -117,6 +143,7 @@ class _PinScreenState extends State<PinScreen> {
               key: const Key('pin'),
               controller: _pin,
               obscureText: true,
+              keyboardType: TextInputType.number,
               autocorrect: false,
               enableSuggestions: false,
               decoration: const InputDecoration(labelText: 'Team PIN'),
@@ -179,6 +206,7 @@ class _GateScreenState extends State<GateScreen> {
       t.result == 'ok' ? HapticFeedback.mediumImpact() : HapticFeedback.vibrate();
     } on ApiError catch (e) {
       if (!mounted) return;
+      if (e.status == 401) return _logout(); // the PIN was changed
       setState(() {
         _busy = false;
         _ticket = null;
@@ -186,6 +214,28 @@ class _GateScreenState extends State<GateScreen> {
       });
       HapticFeedback.vibrate();
     }
+  }
+
+  Future<void> _logout() async {
+    await _writeSession(null);
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+        builder: (_) => PinScreen(client: widget.api.client, scanner: widget.scanner)));
+  }
+
+  Future<void> _askLogout() async {
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Log out?'),
+        content: const Text('You will need the team PIN to sign in again.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Log out')),
+        ],
+      ),
+    );
+    if (yes == true) await _logout();
   }
 
   void _next() => setState(() {
@@ -212,7 +262,8 @@ class _GateScreenState extends State<GateScreen> {
           title: const Text('Bhajan Gate'),
           actions: [
             if (_entered != null)
-              Padding(padding: const EdgeInsets.only(right: 16), child: Center(child: Text('Entered: $_entered'))),
+              Padding(padding: const EdgeInsets.only(right: 8), child: Center(child: Text('Entered: $_entered'))),
+            IconButton(tooltip: 'Log out', icon: const Icon(Icons.logout), onPressed: _askLogout),
           ],
         ),
         body: SafeArea(

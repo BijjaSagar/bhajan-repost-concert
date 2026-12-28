@@ -168,12 +168,22 @@ export const ticket = safe(async (req) => {
 /* ------------------------------- team ------------------------------- */
 export const team = safe(async (req) => {
   const pin = env.TEAM_PIN || (demo ? 'demo' : '');
-  if (!pin || (!demo && pin.length < 8)) return fail(503, 'Set a TEAM_PIN of at least 8 characters on the server.');
-  if (!same(req.headers.get('x-team-pin') || '', pin)) {
-    const ok = await store.hit(`pin:${ip(req)}`, 10, 900);
-    return fail(ok ? 401 : 429, ok ? 'Wrong PIN.' : 'Too many wrong PINs. Wait 15 minutes.');
+  if (!pin || (!demo && pin.length < 6)) return fail(503, 'Set a TEAM_PIN of at least 6 characters on the server.');
+  if (!demo && !keys.secret) return fail(503, 'Team sign-in is not set up on the server.');
+  // A signed-in gate phone or office page sends this instead of the PIN. Changing the PIN signs them out.
+  const session = hmac(`team:${pin}`, keys.secret || 'demo');
+  const given = req.headers.get('x-team-pin') || '';
+  if (!same(given, session)) {
+    // A short PIN can be guessed, so every try is counted before the PIN is looked at, per address and for
+    // everyone together. A right PIN gives its count back. Signed-in devices are never counted.
+    const mine = `pin:${ip(req)}`;
+    const allowed = (await store.hit(mine, 10, 900)) && (await store.hit('pin:all', 100, 3600));
+    if (!allowed) return fail(429, 'Too many wrong PINs. Wait and try again.');
+    if (!same(given, pin)) return fail(401, 'Wrong PIN.');
+    await Promise.all([store.unhit(mine), store.unhit('pin:all')]);
   }
   const b = await req.json().catch(() => ({}));
+  if (b.action === 'login') return json({ session });
 
   // 'check' only looks, so the gate can confirm or decline. 'scan' lets the person in, once.
   if (b.action === 'scan' || b.action === 'check') {

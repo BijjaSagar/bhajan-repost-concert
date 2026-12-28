@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gate_app/main.dart';
 import 'package:http/http.dart' as http;
@@ -12,13 +13,19 @@ void main() {
   late bool offline;
   late String result;
 
+  setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
   Future<void> open(WidgetTester tester) async {
     sent = [];
     offline = false;
     final client = MockClient((req) async {
       final body = jsonDecode(req.body) as Map<String, dynamic>;
-      if (req.headers['x-team-pin'] != 'testpin1') return http.Response('{"error":"Wrong PIN."}', 401);
-      if (body['code'] == '') return http.Response('{"result":"invalid","code":""}', 200);
+      if (body['action'] == 'login') {
+        return req.headers['x-team-pin'] == '123456'
+            ? http.Response('{"session":"tok"}', 200)
+            : http.Response('{"error":"Wrong PIN."}', 401);
+      }
+      if (req.headers['x-team-pin'] != 'tok') return http.Response('{"error":"Wrong PIN."}', 401);
       sent.add('${body['action']}');
       if (offline) throw http.ClientException('offline');
       return http.Response(
@@ -37,7 +44,7 @@ void main() {
           detect = onCode;
           return const SizedBox();
         }));
-    await tester.enterText(find.byKey(const Key('pin')), 'testpin1');
+    await tester.enterText(find.byKey(const Key('pin')), '123456');
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
   }
@@ -96,6 +103,31 @@ void main() {
     expect(find.text('DUPLICATE'), findsOneWidget);
     expect(find.textContaining('First entry:'), findsOneWidget);
     expect(find.text('Confirm entry'), findsNothing);
+  });
+
+  testWidgets('sign-in is kept until Log out', (tester) async {
+    await open(tester);
+    expect(await const FlutterSecureStorage().read(key: 'session'), 'tok');
+    await tester.tap(find.byTooltip('Log out'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Log out'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pin')), findsOneWidget);
+    expect(await const FlutterSecureStorage().read(key: 'session'), isNull);
+  });
+
+  testWidgets('saved sign-in skips the PIN, a changed PIN brings it back', (tester) async {
+    await tester.pumpWidget(GateApp(
+        client: MockClient((_) async => http.Response('{"error":"Wrong PIN."}', 401)),
+        session: 'old',
+        scanner: (onCode) {
+          detect = onCode;
+          return const SizedBox();
+        }));
+    expect(find.byKey(const Key('pin')), findsNothing);
+    detect('BR-G-0001-ABC234');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pin')), findsOneWidget);
   });
 
   testWidgets('invalid ticket', (tester) async {

@@ -17,13 +17,21 @@ export default function Team({ go }: { go: Go }) {
   const [error, setError] = useState('');
   const [find, setFind] = useState('');
   const call = useCallback(<T,>(body: object, p = pin) => api<T>('team', body, { 'x-team-pin': p }), [pin]);
-  const refresh = useCallback((p = pin) => call<Data>({ action: 'list' }, p).then((d) => { setData(d); setError(''); return true; }).catch((e) => { setError(e.message); return false; }), [call, pin]);
+  const refresh = useCallback((p = pin) => call<Data>({ action: 'list' }, p).then((d) => { setData(d); setError(''); return true; }).catch((e) => {
+    setError(e.message);
+    // The PIN was changed: stop asking with the old sign-in.
+    if (e.message === 'Wrong PIN.') { setData(null); setPin(''); try { sessionStorage.removeItem('br-pin'); } catch { /* fine */ } }
+    return false;
+  }), [call, pin]);
   useEffect(() => { if (PREVIEW || pin) refresh(); /* first load only */ }, []); // eslint-disable-line
   useEffect(() => { if (!data || PREVIEW) return; const id = setInterval(() => refresh(), 20000); return () => clearInterval(id); }, [data, refresh]);
 
   if (!data) return (
     <main className="team login"><h1>Team sign-in</h1>
-      <form onSubmit={async (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const p = String(new FormData(e.currentTarget).get('pin')); setPin(p); if (await refresh(p)) try { sessionStorage.setItem('br-pin', p); } catch { /* fine */ } }}>
+      <form onSubmit={async (e: FormEvent<HTMLFormElement>) => { e.preventDefault(); const p = String(new FormData(e.currentTarget).get('pin')); // Only the session is kept and re-sent, never the PIN.
+        let s = p;
+        if (!PREVIEW) try { s = (await call<{ session: string }>({ action: 'login' }, p)).session; } catch (x) { setError((x as Error).message); return; }
+        setPin(s); if (await refresh(s)) try { sessionStorage.setItem('br-pin', s); } catch { /* fine */ } }}>
         <label>Team PIN<input name="pin" type="password" autoComplete="current-password" /></label><p className="error" role="alert">{error}</p><button className="cta">Open</button></form></main>
   );
 

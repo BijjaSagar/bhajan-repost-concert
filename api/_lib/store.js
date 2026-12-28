@@ -107,9 +107,12 @@ const live = {
   mailed: (t, at) => redis('HSET', 'mailed', t, at),
   collect: (t, at) => (at ? redis('HSET', 'collected', t, at) : redis('HDEL', 'collected', t)),
   hit: async (key, limit, seconds) => {
-    const n = await redis('INCR', `rl:${key}`);
-    if (n === 1) await redis('EXPIRE', `rl:${key}`, seconds);
-    return n <= limit;
+    // The expiry is set first, so a failed call can never leave a counter that lasts for ever.
+    await redis('SET', `rl:${key}`, 0, 'EX', seconds, 'NX');
+    return (await redis('INCR', `rl:${key}`)) <= limit;
+  },
+  unhit: async (key) => {
+    if ((await redis('DECR', `rl:${key}`)) <= 0) await redis('DEL', `rl:${key}`);
   },
 };
 
@@ -156,6 +159,7 @@ function memory() {
     mailed: async (t, at) => { m.mailed[t] = at; },
     collect: async (t, at) => { if (at) m.collected[t] = at; else delete m.collected[t]; },
     hit: async () => true,
+    unhit: async () => {},
   };
 }
 
