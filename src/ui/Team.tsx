@@ -4,8 +4,8 @@ import type { Go } from '../App';
 import { api, PREVIEW, type Booking } from '../lib/api';
 import { rupees } from './bits';
 
-type Row = Booking & { at: number; phone: string; via: string; ref?: string; collected: number | null };
-interface Data { sold: Record<'gold' | 'silver', number>; caps: Record<'gold' | 'silver', number>; web: Record<'gold' | 'silver', number>; webCaps: Record<'gold' | 'silver', number>; entered: number; bookings: Row[] }
+type Row = Booking & { at: number; phone: string; via: string; ref?: string; email?: string; collected: number | null; mailed: number | null };
+interface Data { sold: Record<'gold' | 'silver', number>; caps: Record<'gold' | 'silver', number>; web: Record<'gold' | 'silver', number>; webCaps: Record<'gold' | 'silver', number>; entered: number; bookings: Row[]; mail?: boolean }
 interface Scan { result: 'ok' | 'used' | 'invalid'; code: string; at?: number; tier?: 'gold' | 'silver'; name?: string; entered?: number }
 const when = (t: number) => new Date(t).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
 const cell = (v: unknown) => { const s = String(v ?? ''); return `"${(/^[=+\-@]/.test(s) ? `'${s}` : s).replace(/"/g, '""')}"`; };
@@ -46,7 +46,7 @@ export default function Team({ go }: { go: Go }) {
       {tab === 'bookings' && <>
         <div className="tools"><input type="search" placeholder="Name, number, code or payment ID" aria-label="Search bookings" value={find} onChange={(e) => setFind(e.target.value)} />{!PREVIEW && <button type="button" className="plain" onClick={csv}>Download list</button>}</div>
         {!rows.length && <p>{q ? 'No booking matches this search.' : 'No bookings yet. They appear here by themselves.'}</p>}
-        <ul className="rows">{rows.map((b) => <li key={b.token}><div><b>{b.name}</b><a href={`tel:+91${b.phone}`}>{b.phone}</a><small>{when(b.at)}, {b.via}</small></div><div>{b.tickets.map((t) => <code key={t.code} className={t.tier}>{t.code}</code>)}</div><div><b>{rupees(b.amount)}</b><label className="check"><input type="checkbox" checked={Boolean(b.collected)} onChange={(e) => call<Data>({ action: 'collected', token: b.token, value: e.target.checked }).then(setData).catch((x) => setError(x.message))} />Printed pass given</label></div></li>)}</ul></>}
+        <ul className="rows">{rows.map((b) => <li key={b.token}><div><b>{b.name}</b><a href={`tel:+91${b.phone}`}>{b.phone}</a><small>{when(b.at)}, {b.via}</small></div><div>{b.tickets.map((t) => <code key={t.code} className={t.tier}>{t.code}</code>)}</div><div><b>{rupees(b.amount)}</b><label className="check"><input type="checkbox" checked={Boolean(b.collected)} onChange={(e) => call<Data>({ action: 'collected', token: b.token, value: e.target.checked }).then(setData).catch((x) => setError(x.message))} />Printed pass given</label>{data.mail && <button type="button" className="plain" onClick={() => { const email = window.prompt(`Email the PDF ticket to`, b.email || ''); if (email) call<Data>({ action: 'resend', token: b.token, email }).then((d) => { setData(d); setError(''); window.alert('Sent.'); }).catch((x) => window.alert(x.message)); }}>{b.mailed ? 'Email again' : 'Email ticket (not sent)'}</button>}</div></li>)}</ul></>}
       {tab === 'gate' && <Gate call={call} entered={(n) => setData({ ...data, entered: n })} />}
       {tab === 'office' && <Office call={call} done={() => refresh()} go={go} />}
     </main>
@@ -106,7 +106,7 @@ function Office({ call, done, go }: { call: <T>(b: object) => Promise<T>; done: 
   return (
     <form className="office" onSubmit={submit}>
       <p>For cash or UPI taken at the office, so every pass is counted in one place.</p>
-      <label>Name<input name="name" required /></label><label>Mobile number<input name="phone" type="tel" inputMode="numeric" required /></label>
+      <label>Name<input name="name" required /></label><label>Mobile number<input name="phone" type="tel" inputMode="numeric" required /></label><label>Email for the PDF ticket (optional)<input name="email" type="email" maxLength={100} /></label>
       <div><label>Gold<input name="gold" type="number" min="0" max="10" defaultValue="0" /></label><label>Silver<input name="silver" type="number" min="0" max="10" defaultValue="0" /></label><label>Paid by<select name="method"><option value="cash">Cash</option><option value="upi">UPI</option></select></label></div>
       <p className="error" role="alert">{error}</p><button className="cta">Make tickets</button>
       {made && <p>Tickets made for {made.name}. <button type="button" className="plain" onClick={() => go(`/t/${made.token}`, made)}>Open them</button></p>}

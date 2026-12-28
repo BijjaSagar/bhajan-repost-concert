@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
+import { waitUntil } from '@vercel/functions';
 import { MAX_PER_ORDER, TIERS, EVENT, onlineCharge } from '../../shared/event.js';
 import { hasStore, store } from './store.js';
+import { mailBooking, mailOn } from './mail.js';
 
 const env = process.env;
 const onVercel = Boolean(env.VERCEL);
@@ -39,6 +41,8 @@ const safe = (fn) => async (req) => {
 const ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const randomKey = (n) => Array.from({ length: n }, () => ALPHABET[crypto.randomInt(ALPHABET.length)]).join('');
 
+const EMAIL = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
+
 function readOrder(body) {
   const qty = { gold: Math.trunc(Number(body?.gold) || 0), silver: Math.trunc(Number(body?.silver) || 0) };
   const name = String(body?.name || '').replace(/\s+/g, ' ').trim().slice(0, 60);
@@ -48,7 +52,7 @@ function readOrder(body) {
   if (name.length < 2) return { error: 'Enter your name.' };
   if (!/^[6-9]\d{9}$/.test(phone)) return { error: 'Enter a 10-digit mobile number.' };
   const email = String(body?.email || '').trim();
-  if (email && !(email.length <= 100 && /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(email))) return { error: 'Check your email address, or leave it empty.' };
+  if (email && !(email.length <= 100 && EMAIL.test(email))) return { error: 'Check your email address, or leave it empty.' };
   return { qty, name, phone, email, amount: qty.gold * TIERS.gold.price + qty.silver * TIERS.silver.price, at: Date.now() };
 }
 
@@ -72,32 +76,17 @@ async function issue(orderId, order, via, ref) {
   const out = await store.issue(orderId, booking);
   if (out.fresh) {
     const made = await store.booking(out.token);
-    await Promise.all([notify(made), mailTicket(made)]);
+    // The buyer's reply must not wait for Gmail or Telegram, and neither may fail it.
+    waitUntil(Promise.allSettled([notify(made), deliver(made)]));
   }
   return out.token;
 }
 
-const mailOn = () => Boolean(env.RESEND_API_KEY && env.EMAIL_FROM);
-
-/** Emails the ticket link to a buyer who gave an address. */
-async function mailTicket(b) {
-  if (!b.email || !mailOn()) return;
-  const text = [
-    `Namaskar ${b.name},`, '',
-    `Your ${b.tickets.length > 1 ? 'passes' : 'pass'} for ${EVENT.name} (${EVENT.nameLatin}) ${b.tickets.length > 1 ? 'are' : 'is'} confirmed.`,
-    `${EVENT.day}, ${EVENT.date}, ${EVENT.time}`, EVENT.venue, '',
-    'Open your ticket with the QR code here:', `${EVENT.site}/t/${b.token}`, '',
-    'Keep this link private. Anyone who has it can use your QR codes.', `Questions: ${EVENT.phone}`,
-  ].join('\n');
-  try {
-    const r = await fetch('https://api.resend.com/emails', {
-      method: 'POST', headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.EMAIL_FROM, to: [b.email], subject: `Your ticket: ${EVENT.nameLatin}, ${EVENT.date}`, text }), signal: AbortSignal.timeout(4000),
-    });
-    if (!r.ok) console.error('email', r.status);
-  } catch (e) {
-    console.error('email', e.message); // a failed email must never block a ticket
-  }
+/** Sends the ticket mail and remembers that it went, so the team can see and resend the ones that did not. */
+async function deliver(b, to) {
+  const sent = await mailBooking(b, to);
+  if (sent) await store.mailed(b.token, Date.now());
+  return sent;
 }
 
 async function notify(b) {
@@ -130,6 +119,7 @@ export const createOrder = safe(async (req) => {
   if (!(await store.hit(`order:${ip(req)}`, 30, 600))) return fail(429, 'Too many attempts. Wait a few minutes and try again.');
   const order = readOrder(await req.json().catch(() => null));
   if (order.error) return fail(400, order.error);
+  if (mailOn() && !order.email) return fail(400, 'Enter your email address. We send your ticket there.');
   // Prices and the charge are worked out here, never taken from the browser.
   order.due = paise(order.amount) + (chargeMode === 'site' ? paise(onlineCharge(order.amount, 'site')) : 0);
   const id = demo ? `demo_${randomKey(10)}` : (await razorpay('/orders', {
@@ -185,13 +175,14 @@ export const team = safe(async (req) => {
   }
   const b = await req.json().catch(() => ({}));
 
-  if (b.action === 'scan') {
+  // 'check' only looks, so the gate can confirm or decline. 'scan' lets the person in, once.
+  if (b.action === 'scan' || b.action === 'check') {
     const code = String(b.code || '').trim().toUpperCase();
     const token = await store.tokenFor(code);
     if (!token) return json({ result: 'invalid', code });
     const booking = await store.booking(token);
     const t = booking.tickets.find((x) => x.code === code);
-    const before = await store.enter(code, Date.now());
+    const before = b.action === 'scan' ? await store.enter(code, Date.now()) : await store.usedAt(code);
     return json({ result: before ? 'used' : 'ok', at: before && Number(before), code, tier: t.tier, name: booking.name, entered: await store.entered() });
   }
   if (b.action === 'sell') {
@@ -207,6 +198,14 @@ export const team = safe(async (req) => {
     if (!(await store.booking(String(b.token)))) return fail(404, 'Booking not found.');
     await store.collect(String(b.token), b.value ? Date.now() : 0);
   }
+  if (b.action === 'resend') {
+    const booking = await store.booking(String(b.token));
+    if (!booking) return fail(404, 'Booking not found.');
+    const email = String(b.email || '').trim();
+    if (!EMAIL.test(email) || email.length > 100) return fail(400, 'Check the email address.');
+    if (!mailOn()) return fail(503, 'Email is not set up yet.');
+    if (!(await deliver(booking, email))) return fail(502, 'The email could not be sent. Try again later.');
+  }
   const [sold, web, bookings, entered] = await Promise.all([store.sold(), store.web(), store.bookings(), store.entered()]);
-  return json({ sold, caps: caps(), web, webCaps: webCaps(), entered, bookings });
+  return json({ sold, caps: caps(), web, webCaps: webCaps(), entered, bookings, mail: mailOn() });
 });

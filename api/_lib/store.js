@@ -82,13 +82,15 @@ const live = {
   bookings: async () => {
     const tokens = await redis('ZREVRANGE', 'bookings', 0, -1);
     if (!tokens.length) return [];
-    const [rows, got] = await Promise.all([
+    const [rows, got, sent] = await Promise.all([
       redis('MGET', ...tokens.map((t) => `booking:${t}`)),
       redis('HGETALL', 'collected'),
+      redis('HGETALL', 'mailed'),
     ]);
     // Redis servers answer HGETALL either as a flat list or as an object.
-    const collected = Array.isArray(got) ? Object.fromEntries(got.flatMap((v, i) => (i % 2 ? [] : [[v, got[i + 1]]]))) : got || {};
-    return rows.map((r) => JSON.parse(r)).map((b) => ({ ...b, collected: collected[b.token] || null }));
+    const hash = (h) => (Array.isArray(h) ? Object.fromEntries(h.flatMap((v, i) => (i % 2 ? [] : [[v, h[i + 1]]]))) : h || {});
+    const collected = hash(got), mailed = hash(sent);
+    return rows.map((r) => JSON.parse(r)).map((b) => ({ ...b, collected: collected[b.token] || null, mailed: mailed[b.token] || null }));
   },
   sold: async () => {
     const [g, s] = await redis('MGET', 'sold:gold', 'sold:silver');
@@ -100,7 +102,9 @@ const live = {
   },
   /** First scan wins. Returns null when this scan is the first, else the earlier time. */
   enter: async (code, at) => ((await redis('SET', `used:${code}`, at, 'NX')) ? (await redis('INCR', 'entered'), null) : redis('GET', `used:${code}`)),
+  usedAt: (code) => redis('GET', `used:${code}`),
   entered: async () => Number((await redis('GET', 'entered')) || 0),
+  mailed: (t, at) => redis('HSET', 'mailed', t, at),
   collect: (t, at) => (at ? redis('HSET', 'collected', t, at) : redis('HDEL', 'collected', t)),
   hit: async (key, limit, seconds) => {
     const n = await redis('INCR', `rl:${key}`);
@@ -110,7 +114,7 @@ const live = {
 };
 
 function memory() {
-  const m = { orders: {}, issued: {}, bookings: {}, tk: {}, used: {}, collected: {}, sold: { gold: 0, silver: 0 }, web: { gold: 0, silver: 0 }, holds: { gold: {}, silver: {} } };
+  const m = { orders: {}, issued: {}, bookings: {}, tk: {}, used: {}, collected: {}, mailed: {}, sold: { gold: 0, silver: 0 }, web: { gold: 0, silver: 0 }, holds: { gold: {}, silver: {} } };
   return {
     reserve: async (id, order, caps, now, web) => {
       for (const t of ['gold', 'silver']) {
@@ -143,11 +147,13 @@ function memory() {
     },
     booking: async (t) => m.bookings[t] || null,
     tokenFor: async (c) => m.tk[c] || null,
-    bookings: async () => Object.values(m.bookings).sort((a, b) => b.at - a.at).map((b) => ({ ...b, collected: m.collected[b.token] || null })),
+    bookings: async () => Object.values(m.bookings).sort((a, b) => b.at - a.at).map((b) => ({ ...b, collected: m.collected[b.token] || null, mailed: m.mailed[b.token] || null })),
     sold: async () => ({ ...m.sold }),
     web: async () => ({ ...m.web }),
     enter: async (c, at) => (m.used[c] ? m.used[c] : ((m.used[c] = String(at)), null)),
+    usedAt: async (c) => m.used[c] || null,
     entered: async () => Object.keys(m.used).length,
+    mailed: async (t, at) => { m.mailed[t] = at; },
     collect: async (t, at) => { if (at) m.collected[t] = at; else delete m.collected[t]; },
     hit: async () => true,
   };

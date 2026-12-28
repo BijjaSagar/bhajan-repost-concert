@@ -23,7 +23,7 @@ const TEXT: Record<Policy, [string, string[]]> = {
     'Tickets are delivered on screen immediately after payment. Nothing is shipped.',
   ]],
   privacy: ['Privacy', [
-    'We store the name, mobile number and email address (if you give one) you enter, what you booked, and the payment reference. We use them to issue your ticket, check entry and contact you about this event.',
+    'We store the name, mobile number and email address you enter, what you booked, and the payment reference. We use them to issue your ticket, check entry and contact you about this event.',
     'Payment is handled by Razorpay. We never see or store your card, UPI PIN or bank details.',
     'We do not sell your details.',
     `To have your details removed after the event, call ${EVENT.phone}.`,

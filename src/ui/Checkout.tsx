@@ -69,7 +69,7 @@ export function Checkout({ qty, total, config, close, done, go }: Props) {
           <h2 id="co">Book your passes</h2>
           <label>Name<input name="name" autoComplete="name" required maxLength={60} /></label>
           <label>WhatsApp number<input name="phone" type="tel" inputMode="numeric" autoComplete="tel-national" required placeholder="10-digit number" /></label>
-          {config?.email && way === 'online' && <label>Email (optional)<input name="email" type="email" autoComplete="email" maxLength={100} placeholder="We email your ticket link" /></label>}
+          {config?.email && way === 'online' && <label>Email<input name="email" type="email" required autoComplete="email" maxLength={100} placeholder="We email your ticket here" /></label>}
           <fieldset className="ways">
             <legend>How do you want to pay?</legend>
             <label className={blocked ? 'off' : ''}><input type="radio" name="way" checked={online} disabled={Boolean(blocked) || busy} onChange={() => setWay('online')} /><span><b>Online payment{blocked && <em>{blocked}</em>}</b><small>UPI, card or net banking. Instant ticket.</small></span></label>
